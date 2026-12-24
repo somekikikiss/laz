@@ -3,6 +3,7 @@
 //	lazsign pub КЛЮЧ                  открытый ключ; если файла ключа нет, создаёт его
 //	lazsign sign КЛЮЧ ПАПКА ВЕРСИЯ [СИСТЕМА]   подписать сборку
 //	lazsign check ОТКРЫТЫЙ_КЛЮЧ ПАПКА ВЕРСИЯ СИСТЕМА   сверить сборку с подписью
+//	lazsign apk КЛЮЧ ИСХОДНЫЙ ГОТОВЫЙ   подписать приложение Android; ключ создаётся, если его нет
 package main
 
 import (
@@ -12,8 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
 
 	"laz/internal/update"
@@ -48,6 +47,8 @@ func run(args []string) error {
 			platform = args[4]
 		}
 		return update.Sign(key, args[2], args[3], platform)
+	case len(args) == 4 && args[0] == "apk":
+		return signAPK(args[1], args[2], args[3])
 	case len(args) == 5 && args[0] == "check":
 		return update.Check(args[1], args[2], args[3], args[4])
 	}
@@ -55,14 +56,7 @@ func run(args []string) error {
 }
 
 func load(path string) (ed25519.PrivateKey, error) {
-	st, err := os.Stat(path)
-	if err != nil {
-		return nil, err
-	}
-	if runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0 {
-		return nil, fmt.Errorf("ключ %s доступен другим пользователям, нужны права 0600", path)
-	}
-	b, err := os.ReadFile(path)
+	b, err := readKey(path)
 	if err != nil {
 		return nil, err
 	}
@@ -78,16 +72,5 @@ func create(path string) (ed25519.PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, err
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	_, err = f.WriteString(base64.StdEncoding.EncodeToString(key.Seed()) + "\n")
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	return key, err
+	return key, writeKey(path, []byte(base64.StdEncoding.EncodeToString(key.Seed())+"\n"))
 }

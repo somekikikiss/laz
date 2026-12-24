@@ -96,5 +96,10 @@ G
   code=$((major * 10000 + ${rest%%.*} * 100 + ${rest#*.}))
   (cd gui && flutter build apk --release --target-platform $platform --build-name "$version" --build-number $code --dart-define=LAZ_VERSION="$version")
   cp gui/build/app/outputs/flutter-apk/app-release.apk "build/dist/Laz-$version-android-arm64-unsigned.apk"
+  # Выпуск подписывает автор у себя, а здесь одноразовым ключом проверяем, что такая подпись верна для Android.
+  go run ./cmd/lazsign apk "$RUNNER_TEMP/check.pem" "build/dist/Laz-$version-android-arm64-unsigned.apk" build/check.apk
+  tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+  "$tools/apksigner" verify --verbose --min-sdk-version 26 build/check.apk
+  "$tools/zipalign" -c -P 16 4 build/check.apk
   ;;
 esac

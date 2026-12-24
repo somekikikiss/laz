@@ -30,6 +30,12 @@ function WaitOn { foreach ($i in 1..100) { if ((& $laz status 2>$null) -match 'V
 
 $r = Get-NetRoute -DestinationPrefix 0.0.0.0/0 | Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
 $ip = (Get-NetIPAddress -InterfaceIndex $r.ifIndex -AddressFamily IPv4)[0].IPAddress
+# Сервер стоит на этой же машине, поэтому ему нужен свой путь наружу: kill switch закрывает системный DNS,
+# а маршрут до сайта маскировки Reality иначе замкнулся бы в туннель.
+$mask = (Resolve-DnsName www.cloudflare.com -Type A | Where-Object IPAddress)[0].IPAddress
+New-NetRoute -DestinationPrefix "$mask/32" -InterfaceIndex $r.ifIndex -NextHop $r.NextHop -PolicyStore ActiveStore | Out-Null
+# У серверов сборки DNS с особым маршрутом мимо туннеля, ставим обычный.
+Set-DnsClientServerAddress -InterfaceIndex $r.ifIndex -ServerAddresses 1.1.1.1
 $before = (Get-NetRoute -AddressFamily IPv4 | ForEach-Object DestinationPrefix | Sort-Object) -join ' '
 & $laz install (& $laz whoami); if ($LASTEXITCODE) { Bad 'установка службы' }
 foreach ($i in 1..50) { & $laz status *> $null; if (!$LASTEXITCODE) { break }; Start-Sleep -Milliseconds 200 }
@@ -40,8 +46,9 @@ $priv = ($keys[0] -split ': *')[1]; $pub = ($keys[1] -split ': *')[1]; $id = '11
 @{ log = @{ loglevel = 'warning'; access = "$b\access.log" }
   inbounds = @(@{ port = 8443; listen = $ip; protocol = 'vless'
     settings = @{ decryption = 'none'; clients = @(@{ id = $id; flow = 'xtls-rprx-vision' }) }
-    streamSettings = @{ network = 'raw'; security = 'reality'; realitySettings = @{ target = 'www.cloudflare.com:443'; serverNames = @('www.cloudflare.com'); privateKey = $priv; shortIds = @('ab') }; sockopt = @{ interface = $r.InterfaceAlias } } })
-  outbounds = @(@{ protocol = 'freedom'; streamSettings = @{ sockopt = @{ interface = $r.InterfaceAlias } } })
+    streamSettings = @{ network = 'raw'; security = 'reality'; realitySettings = @{ target = "${mask}:443"; serverNames = @('www.cloudflare.com'); privateKey = $priv; shortIds = @('ab') }; sockopt = @{ interface = $r.InterfaceAlias } } })
+  dns = @{ servers = @('1.1.1.1') }
+  outbounds = @(@{ protocol = 'freedom'; streamSettings = @{ sockopt = @{ interface = $r.InterfaceAlias; domainStrategy = 'UseIPv4' } } })
 } | ConvertTo-Json -Depth 9 | Out-File "$b\srv.json" -Encoding ascii
 # Сервер запускаем тем же xray.exe, что и служба: только ему kill switch разрешает выход.
 $srv = Start-Process "$svcdir\xray.exe" "run -c `"$b\srv.json`"" -PassThru -NoNewWindow -RedirectStandardOutput "$b\srv.log"
