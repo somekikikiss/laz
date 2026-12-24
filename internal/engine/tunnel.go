@@ -26,6 +26,7 @@ import (
 type tunnel struct {
 	name   string // интерфейс, пусто в режиме разработки
 	client *http.Client
+	stats  *xray.Stats
 }
 
 func (e *Engine) setTunnel(t *tunnel) {
@@ -35,50 +36,54 @@ func (e *Engine) setTunnel(t *tunnel) {
 	e.mu.Unlock()
 	if old != nil {
 		old.client.CloseIdleConnections()
+		old.stats.Close()
 	}
 }
 
 // --- Трафик ---
 
 type Traffic struct {
-	Down     uint64 `json:"down"` // байт с момента включения VPN
-	Up       uint64 `json:"up"`
-	DownRate uint64 `json:"down_rate"` // байт в секунду
-	UpRate   uint64 `json:"up_rate"`
+	Down       uint64 `json:"down"` // байт через VPN-сервер с момента включения
+	Up         uint64 `json:"up"`
+	DownRate   uint64 `json:"down_rate"` // байт в секунду
+	UpRate     uint64 `json:"up_rate"`
+	DirectDown uint64 `json:"direct_down"` // байт напрямую
+	DirectUp   uint64 `json:"direct_up"`
 }
 
-// countTraffic раз в секунду снимает счётчики туннеля. После переподключения они начинаются с нуля,
-// поэтому итог копится здесь.
+// countTraffic раз в секунду спрашивает счётчики у Xray. Счётчики интерфейса не годятся: macOS учитывает
+// входящий трафик туннеля дважды. После переподключения Xray считает с нуля, поэтому итог копится здесь.
 func (e *Engine) countTraffic(ctx context.Context) {
 	var from *tunnel
-	var down, up uint32
+	var prev xray.Usage
 	last := time.Now()
 	for sleep(ctx, time.Second) {
 		e.mu.Lock()
 		t := e.tunnel
-		e.mu.Unlock()
-		if t == nil || t.name == "" {
-			e.mu.Lock()
+		if t == nil {
 			e.traffic.DownRate, e.traffic.UpRate = 0, 0
-			e.mu.Unlock()
+		}
+		e.mu.Unlock()
+		if t == nil {
 			continue
 		}
-		d, u, err := e.cfg.System.Traffic(t.name)
+		u, err := t.stats.Usage(ctx)
 		if err != nil {
 			continue
 		}
-		now := time.Now()
 		if from != t {
-			from, down, up = t, 0, 0
+			from, prev = t, xray.Usage{}
 		}
-		dd, du := uint64(d-down), uint64(u-up) // uint32: переполнение счётчика учитывается само
+		now := time.Now()
 		ms := uint64(max(now.Sub(last).Milliseconds(), 1))
 		e.mu.Lock()
-		e.traffic.Down += dd
-		e.traffic.Up += du
-		e.traffic.DownRate, e.traffic.UpRate = dd*1000/ms, du*1000/ms
+		e.traffic.Down += u.Down - prev.Down
+		e.traffic.Up += u.Up - prev.Up
+		e.traffic.DirectDown += u.DirectDown - prev.DirectDown
+		e.traffic.DirectUp += u.DirectUp - prev.DirectUp
+		e.traffic.DownRate, e.traffic.UpRate = (u.Down-prev.Down)*1000/ms, (u.Up-prev.Up)*1000/ms
 		e.mu.Unlock()
-		down, up, last = d, u, now
+		prev, last = u, now
 	}
 }
 

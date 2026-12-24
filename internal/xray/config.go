@@ -68,13 +68,17 @@ func Main(o Options) ([]byte, error) {
 			"queryStrategy": "UseIPv4",
 			"tag":           "dns",
 		},
+		"stats":    obj{},
+		"api":      obj{"tag": "api", "services": []string{"StatsService"}}, // только чтение счётчиков
+		"policy":   obj{"system": obj{"statsOutboundUplink": true, "statsOutboundDownlink": true}},
 		"inbounds": inbounds,
 		"outbounds": []obj{
 			outbound("proxy", o.Target, o.Iface),
 			{"tag": "direct", "protocol": "freedom", "streamSettings": obj{"sockopt": sockopt(o.Iface)}},
 			{"tag": "block", "protocol": "blackhole"},
 		},
-		"routing": obj{"domainStrategy": "IPIfNonMatch", "rules": rules(o)},
+		"routing": obj{"domainStrategy": "IPIfNonMatch", "rules": append(
+			[]obj{{"inboundTag": []string{"probe"}, "domain": []string{"full:" + statsHost}, "outboundTag": "api"}}, rules(o)...)},
 	})
 }
 

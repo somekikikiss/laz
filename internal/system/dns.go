@@ -2,16 +2,12 @@ package system
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
-	"net"
 	"net/netip"
 	"os/exec"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -106,30 +102,4 @@ func (MacOS) RouteIface(ip string) string {
 		}
 	}
 	return ""
-}
-
-// Traffic возвращает счётчики байт интерфейса. macOS отдаёт обычным программам только младшие
-// 32 бита, поэтому счётчик переполняется каждые 4 ГБ: считайте разницу в uint32.
-func (MacOS) Traffic(name string) (down, up uint32, err error) {
-	ifc, err := net.InterfaceByName(name)
-	if err != nil {
-		return 0, 0, err
-	}
-	const iflist2, ifinfo2 = 6, 0x12 // NET_RT_IFLIST2 и RTM_IFINFO2: 64-битные счётчики
-	b, err := syscall.RouteRIB(iflist2, ifc.Index)
-	if err != nil {
-		return 0, 0, err
-	}
-	for len(b) >= 4 {
-		size := int(binary.LittleEndian.Uint16(b))
-		if size < 4 || size > len(b) {
-			break
-		}
-		// Смещения полей if_msghdr2 и вложенного if_data64 из <net/if.h>.
-		if m := b[:size]; m[3] == ifinfo2 && size >= 112 && int(binary.LittleEndian.Uint16(m[12:])) == ifc.Index {
-			return binary.LittleEndian.Uint32(m[96:]), binary.LittleEndian.Uint32(m[104:]), nil
-		}
-		b = b[size:]
-	}
-	return 0, 0, fmt.Errorf("нет счётчиков для %s", name)
 }

@@ -37,7 +37,7 @@ struct Status: Codable, Equatable {
 }
 
 struct Traffic: Codable, Equatable {
-    var down = 0, up = 0, downRate = 0, upRate = 0
+    var down = 0, up = 0, downRate = 0, upRate = 0, directDown = 0, directUp = 0
 }
 
 struct SiteCheck: Codable, Equatable {

@@ -33,7 +33,6 @@ type fakeSystem struct {
 	calls []string
 
 	route  string // интерфейс для любого адреса
-	bytes  uint32
 	lookup func(name string)
 }
 
@@ -64,12 +63,6 @@ func (f *fakeSystem) Lookup(_ context.Context, name string) {
 }
 func (f *fakeSystem) DNS() ([]string, []string) { return nil, []string{"corp"} }
 func (f *fakeSystem) RouteIface(string) string  { f.mu.Lock(); defer f.mu.Unlock(); return f.route }
-func (f *fakeSystem) Traffic(string) (uint32, uint32, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.bytes += 1000
-	return f.bytes, f.bytes / 2, nil
-}
 func (f *fakeSystem) KillSwitchOn(string, []string) (string, error) {
 	f.add("ks-on")
 	return "1", nil

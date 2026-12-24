@@ -89,30 +89,34 @@ func TestDNSProtectionRollsBack(t *testing.T) {
 	}
 }
 
-func TestTrafficSurvivesReconnect(t *testing.T) {
+// Счётчик должен совпадать с тем, что реально скачано, и не обнуляться при переподключении.
+func TestTraffic(t *testing.T) {
 	t.Parallel()
-	sys := &fakeSystem{}
-	e := newEngine(t, "/nonexistent", sys)
-	go e.countTraffic(t.Context())
-	e.setTunnel(&tunnel{name: "utun77", client: &http.Client{}})
-	waitFor(t, e, "счётчик", func(s Snapshot) bool { return s.Traffic.Down >= 2000 && s.Traffic.DownRate > 0 })
-	sys.mu.Lock()
-	sys.bytes = 0 // новый туннель считает с нуля
-	sys.mu.Unlock()
-	e.setTunnel(&tunnel{name: "utun77", client: &http.Client{}})
-	before := e.Snapshot().Traffic.Down
-	waitFor(t, e, "счёт продолжается", func(s Snapshot) bool { return s.Traffic.Down > before })
-	if d := e.Snapshot().Traffic.Down; d > before+5000 {
-		t.Errorf("скачок счётчика: %d → %d", before, d)
-	}
-	sys.mu.Lock()
-	sys.bytes += 1<<32 - 500 - sys.bytes // вот-вот переполнится
-	sys.mu.Unlock()
-	time.Sleep(1200 * time.Millisecond)
-	before = e.Snapshot().Traffic.Down
-	waitFor(t, e, "счёт после переполнения", func(s Snapshot) bool { return s.Traffic.Down > before })
-	if d := e.Snapshot().Traffic.Down; d > before+5000 {
-		t.Errorf("скачок после переполнения: %d → %d", before, d)
+	dir := xrayDir(t)
+	const size = 5_000_000
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(make([]byte, size)) }))
+	t.Cleanup(site.Close)
+	e := newEngine(t, dir, &fakeSystem{net: home})
+	_, _, _ = e.AddLinks(newServer(t, dir, "raw").link)
+	_ = e.Connect("")
+	for i := range uint64(2) {
+		waitFor(t, e, "подключение", func(s Snapshot) bool { return isOn(s) && s.Traffic.Down >= i*size })
+		e.mu.Lock()
+		client := e.tunnel.client
+		e.mu.Unlock()
+		resp, err := client.Get(site.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		want := (i + 1) * size
+		waitFor(t, e, "счётчик", func(s Snapshot) bool { return s.Traffic.Down >= want })
+		if d := e.Snapshot().Traffic; d.Down > want+want/20 || d.DirectDown != 0 {
+			t.Errorf("скачано %d, посчитано %+v", want, d)
+		}
+		e.reload()
+		time.Sleep(300 * time.Millisecond)
 	}
 }
 

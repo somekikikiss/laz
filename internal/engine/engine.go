@@ -30,7 +30,6 @@ type System interface {
 	Lookup(ctx context.Context, name string)
 	DNS() (servers, search []string)
 	RouteIface(ip string) string
-	Traffic(iface string) (down, up uint32, err error)
 }
 
 type Phase string
@@ -383,7 +382,7 @@ func (e *Engine) session(ctx context.Context, n system.Network) error {
 		e.setDelay(server.ID, -1)
 		return errors.New("Сервер не отвечает")
 	}
-	e.setTunnel(&tunnel{name: opts.TunName, client: probe.Client()})
+	e.setTunnel(&tunnel{name: opts.TunName, client: probe.Client(), stats: probe.Stats()})
 	defer e.setTunnel(nil)
 	e.setPhase(On, "")
 	e.logf("VPN подключён")

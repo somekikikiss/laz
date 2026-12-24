@@ -62,23 +62,26 @@ struct HomeView: View {
     }
 }
 
-/// Скорость сейчас и объём с момента включения. Считается всё, что прошло через Laz, вместе с сайтами «напрямую».
+/// Скорость сейчас и объём с момента включения. Считается только трафик через VPN-сервер, прямой — отдельной строкой.
 struct TrafficView: View {
     let traffic: Traffic
 
     var body: some View {
-        HStack {
-            column("arrow.down", "Принято", traffic.downRate, traffic.down)
-            Divider().frame(height: 28)
-            column("arrow.up", "Отправлено", traffic.upRate, traffic.up)
+        VStack(spacing: 6) {
+            HStack {
+                column("arrow.down", "Принято через VPN", traffic.downRate, traffic.down)
+                Divider().frame(height: 28)
+                column("arrow.up", "Отправлено через VPN", traffic.upRate, traffic.up)
+            }
+            Text("и напрямую " + size(traffic.directDown + traffic.directUp)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
         }
-        .help("Всё, что прошло через Laz с момента включения, вместе с сайтами «напрямую»")
+        .help("С момента включения VPN. Напрямую идут российские сайты и ваши правила.")
     }
 
     private func column(_ icon: String, _ name: String, _ rate: Int, _ total: Int) -> some View {
         VStack(spacing: 2) {
             Label(size(rate) + "/с", systemImage: icon).fontWeight(.medium)
-            Text("всего " + size(total)).font(.caption).foregroundStyle(.secondary)
+            Text("через VPN " + size(total)).font(.caption).foregroundStyle(.secondary)
         }
         .monospacedDigit().frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
