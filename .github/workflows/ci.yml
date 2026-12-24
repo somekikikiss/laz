@@ -1,0 +1,35 @@
+name: Проверки
+on:
+  push:
+    branches: [main, "feature/**"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, target: linux-amd64}
+          - {os: windows-latest, target: windows-amd64}
+          - {os: macos-latest, target: macos-arm64}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version: stable}
+      - run: scripts/fetch-xray.sh ${{ matrix.target }}
+      - run: go vet ./...
+      - run: LAZ_XRAY_DIR="$PWD/build/xray-${{ matrix.target }}" go test ./...
+      - if: runner.os == 'Linux'
+        run: scripts/test-linux.sh
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts/test-windows.ps1

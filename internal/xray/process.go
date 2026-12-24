@@ -10,11 +10,11 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -24,6 +24,19 @@ type Runner struct {
 	Assets string // папка с geoip.dat и geosite.dat; пусто — Dir
 	GID    int    // отдельная группа, по ней kill switch узнаёт трафик Xray; 0 — не менять
 	Log    func(string)
+	Binary string   // полный путь к xray; пусто — Dir/xray
+	TunFD  *os.File // готовый туннель от системы (Android)
+}
+
+func (r Runner) binary() string {
+	if r.Binary != "" {
+		return r.Binary
+	}
+	return filepath.Join(r.Dir, binaryName)
+}
+
+func (r Runner) env() []string {
+	return append([]string{"XRAY_LOCATION_ASSET=" + r.assets()}, baseEnv()...)
 }
 
 func (r Runner) assets() string {
@@ -41,13 +54,15 @@ type Process struct {
 
 // Start передаёт конфиг через stdin: ключи не попадают ни на диск, ни в список процессов.
 func (r Runner) Start(config []byte, probe Probe) (*Process, error) {
-	cmd := exec.Command(filepath.Join(r.Dir, "xray"), "run", "-c", "stdin:")
-	cmd.Env = []string{"XRAY_LOCATION_ASSET=" + r.assets(), "PATH=/usr/bin:/bin:/usr/sbin:/sbin"}
+	cmd := exec.Command(r.binary(), "run", "-c", "stdin:")
+	cmd.Env = r.env()
+	if r.TunFD != nil { // дочерний процесс получает его под номером 3
+		cmd.ExtraFiles = []*os.File{r.TunFD}
+		cmd.Env = append(cmd.Env, "xray.tun.fd=3")
+	}
 	cmd.Dir = r.Dir
 	cmd.Stdin = bytes.NewReader(config)
-	if r.GID != 0 {
-		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 0, Gid: uint32(r.GID)}}
-	}
+	setProcAttr(cmd, r.GID)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -56,6 +71,7 @@ func (r Runner) Start(config []byte, probe Probe) (*Process, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("не удалось запустить Xray: %w", err)
 	}
+	bindLifetime(cmd.Process)
 	p := &Process{cmd: cmd, done: make(chan struct{})}
 	last := make(chan string, 1)
 	go func() {
@@ -96,8 +112,9 @@ var missingListRe = regexp.MustCompile(`failed to check code (\S+) from (\S+)`)
 func (r Runner) Test(config []byte) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, filepath.Join(r.Dir, "xray"), "run", "-test", "-c", "stdin:")
-	cmd.Env = []string{"XRAY_LOCATION_ASSET=" + r.assets()}
+	cmd := exec.CommandContext(ctx, r.binary(), "run", "-test", "-c", "stdin:")
+	setProcAttr(cmd, 0)
+	cmd.Env = r.env()
 	cmd.Stdin = bytes.NewReader(config)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -117,7 +134,7 @@ func (r Runner) Test(config []byte) error {
 func (p *Process) Done() <-chan struct{} { return p.done }
 
 func (p *Process) Stop() {
-	_ = p.cmd.Process.Signal(syscall.SIGTERM)
+	terminate(p.cmd.Process)
 	select {
 	case <-p.done:
 	case <-time.After(3 * time.Second):

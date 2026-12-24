@@ -1,3 +1,5 @@
+//go:build !windows
+
 package update
 
 import (
@@ -23,7 +25,7 @@ func build(t *testing.T, key ed25519.PrivateKey, version, prints string) string 
 			t.Fatal(err)
 		}
 	}
-	if err := Sign(key, dir, version); err != nil {
+	if err := Sign(key, dir, version, Platform); err != nil {
 		t.Fatal(err)
 	}
 	return dir

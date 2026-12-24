@@ -15,10 +15,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -28,18 +28,32 @@ const (
 	signContext   = "laz-update-v1\n" // подпись нельзя выдать за подпись чего-то другого
 )
 
-// Files — всё, из чего состоит служба. laz последний: он заменяется, когда остальное уже на месте.
-var Files = []string{"xray", "geoip.dat", "geosite.dat", "laz"}
+// Platform — система, для которой собрана служба.
+const Platform = runtime.GOOS + "/" + runtime.GOARCH
 
-type Manifest struct {
-	Version string            `json:"version"`
-	SHA256  map[string]string `json:"sha256"`
+// Files — всё, из чего состоит служба этой системы.
+var Files = filesFor(Platform)
+
+// filesFor возвращает файлы службы. laz последний: он заменяется, когда остальное уже на месте.
+func filesFor(platform string) []string {
+	if strings.HasPrefix(platform, "windows/") {
+		return []string{"xray.exe", "wintun.dll", "geoip.dat", "geosite.dat", "laz.exe"}
+	}
+	return []string{"xray", "geoip.dat", "geosite.dat", "laz"}
 }
 
-// Sign подписывает файлы сборки в папке dir.
-func Sign(key ed25519.PrivateKey, dir, version string) error {
-	m := Manifest{Version: version, SHA256: map[string]string{}}
-	for _, name := range Files {
+var mainFile = Files[len(Files)-1]
+
+type Manifest struct {
+	Version  string            `json:"version"`
+	Platform string            `json:"platform"`
+	SHA256   map[string]string `json:"sha256"`
+}
+
+// Sign подписывает файлы сборки в папке dir для указанной системы.
+func Sign(key ed25519.PrivateKey, dir, version, platform string) error {
+	m := Manifest{Version: version, Platform: platform, SHA256: map[string]string{}}
+	for _, name := range filesFor(platform) {
 		f, err := os.Open(filepath.Join(dir, name))
 		if err != nil {
 			return err
@@ -78,6 +92,9 @@ func (u *Updater) Install(src string) error {
 	if err != nil || len(key) != ed25519.PublicKeySize {
 		return errors.New("служба собрана без ключа, обновить её можно только с паролем")
 	}
+	if strings.HasPrefix(filepath.VolumeName(src), `\\`) || !filepath.IsAbs(src) {
+		return errors.New("нужна папка на этом компьютере") // служба не должна ходить на чужие серверы
+	}
 	b, err := readSmall(filepath.Join(src, manifestName))
 	if err != nil {
 		return err
@@ -94,6 +111,9 @@ func (u *Updater) Install(src string) error {
 	if err := json.Unmarshal(b, &m); err != nil {
 		return errors.New("описание обновления повреждено")
 	}
+	if m.Platform != Platform {
+		return fmt.Errorf("сборка для другой системы (%s)", m.Platform)
+	}
 	// Иначе старой подписанной сборкой можно было бы вернуть уже исправленную ошибку.
 	if newer, err := Newer(m.Version, u.Version); err != nil {
 		return err
@@ -107,7 +127,7 @@ func (u *Updater) Install(src string) error {
 	}()
 	// Сначала копируем к себе и сверяем именно копию: исходный файл пользователь мог подменить после проверки.
 	for _, name := range Files {
-		sum, err := copyFile(filepath.Join(src, name), u.temp(name), name == "laz" || name == "xray")
+		sum, err := copyFile(filepath.Join(src, name), u.temp(name), name == mainFile || strings.HasPrefix(name, "xray"))
 		if err != nil {
 			return err
 		}
@@ -117,12 +137,12 @@ func (u *Updater) Install(src string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, u.temp("laz"), "version").Output()
+	out, err := exec.CommandContext(ctx, u.temp(mainFile), "version").Output()
 	if err != nil || strings.TrimSpace(string(out)) != m.Version {
 		return errors.New("новая служба не запускается, оставлена прежняя")
 	}
 	for _, name := range Files {
-		if err := os.Rename(u.temp(name), filepath.Join(u.Dir, name)); err != nil {
+		if err := replace(u.temp(name), filepath.Join(u.Dir, name)); err != nil {
 			return err
 		}
 	}
@@ -133,7 +153,7 @@ func (u *Updater) temp(name string) string { return filepath.Join(u.Dir, ".new-"
 
 // open не зависнет на канале и не примет устройство вместо файла.
 func open(path string) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, err := os.OpenFile(path, os.O_RDONLY|openFlags, 0)
 	if err != nil {
 		return nil, fmt.Errorf("в сборке нет файла %s", filepath.Base(path))
 	}

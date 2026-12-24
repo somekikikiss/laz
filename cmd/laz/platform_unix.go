@@ -3,8 +3,11 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
+	"os/signal"
+	"strconv"
 	"syscall"
 
 	"laz/internal/engine"
@@ -25,3 +28,14 @@ func privileged(bin string) (engine.System, error) {
 }
 
 func umask() { syscall.Umask(0o077) }
+
+func currentUser() string { return strconv.Itoa(os.Getuid()) }
+
+func runDaemon(args []string) error {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	_, err := daemon(ctx, args)
+	return err
+}
+
+func platformCommand([]string) (bool, error) { return false, nil }

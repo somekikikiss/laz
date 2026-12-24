@@ -1,7 +1,7 @@
 // lazsign подписывает сборку, чтобы служба могла обновиться без пароля.
 //
 //	lazsign pub КЛЮЧ                  открытый ключ; если файла ключа нет, создаёт его
-//	lazsign sign КЛЮЧ ПАПКА ВЕРСИЯ    подписать сборку
+//	lazsign sign КЛЮЧ ПАПКА ВЕРСИЯ [СИСТЕМА]   подписать сборку
 package main
 
 import (
@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"laz/internal/update"
@@ -36,14 +37,18 @@ func run(args []string) error {
 		}
 		fmt.Println(base64.StdEncoding.EncodeToString(key.Public().(ed25519.PublicKey)))
 		return nil
-	case len(args) == 4 && args[0] == "sign":
+	case (len(args) == 4 || len(args) == 5) && args[0] == "sign":
 		key, err := load(args[1])
 		if err != nil {
 			return err
 		}
-		return update.Sign(key, args[2], args[3])
+		platform := update.Platform
+		if len(args) == 5 {
+			platform = args[4]
+		}
+		return update.Sign(key, args[2], args[3], platform)
 	}
-	return errors.New("нужно: lazsign pub КЛЮЧ или lazsign sign КЛЮЧ ПАПКА ВЕРСИЯ")
+	return errors.New("нужно: lazsign pub КЛЮЧ или lazsign sign КЛЮЧ ПАПКА ВЕРСИЯ [windows/amd64]")
 }
 
 func load(path string) (ed25519.PrivateKey, error) {
@@ -51,7 +56,7 @@ func load(path string) (ed25519.PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	if st.Mode().Perm()&0o077 != 0 {
+	if runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0 {
 		return nil, fmt.Errorf("ключ %s доступен другим пользователям, нужны права 0600", path)
 	}
 	b, err := os.ReadFile(path)

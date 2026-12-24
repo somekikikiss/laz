@@ -8,9 +8,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"path/filepath"
-	"syscall"
+	"sync/atomic"
 	"time"
 
 	"laz/internal/engine"
@@ -61,7 +60,7 @@ func run(args []string) error {
 		return nil
 	}
 	if args[0] == "daemon" {
-		return daemon(args[1:])
+		return runDaemon(args[1:])
 	}
 	if args[0] == "version" {
 		fmt.Println(version)
@@ -70,6 +69,12 @@ func run(args []string) error {
 	socket := defaultSocket
 	if s := os.Getenv("LAZ_SOCKET"); s != "" {
 		socket = s
+	}
+	if args[0] == "rpc" { // для окна: запрос и ответ по строке JSON
+		return ipc.Bridge(socket, os.Stdin, os.Stdout)
+	}
+	if handled, err := platformCommand(args); handled {
+		return err
 	}
 	call := func(r ipc.Request) (ipc.Response, error) { return ipc.Call(socket, r) }
 	arg := func(i int) string {
@@ -199,15 +204,17 @@ func (devSystem) KillSwitchOn(string, []string) (string, error) { return "", nil
 func (devSystem) KillSwitchOff(string) error                    { return nil }
 func (devSystem) SetDNS(string, string) (func(), error)         { return func() {}, nil }
 
-func daemon(args []string) error {
+// daemon работает до отмены ctx. updated — служба остановилась, чтобы запустилась новая версия.
+func daemon(ctx context.Context, args []string) (updated bool, err error) {
 	fs := flag.NewFlagSet("daemon", flag.ContinueOnError)
 	dir := fs.String("dir", defaultDir, "папка состояния")
 	bin := fs.String("bin", defaultBin, "папка с xray, geoip.dat и geosite.dat")
 	socket := fs.String("socket", defaultSocket, "сокет управления")
-	uid := fs.Int("uid", os.Getuid(), "пользователь, которому доступно управление")
+	user := fs.String("user", currentUser(), "пользователь, которому доступно управление: uid, в Windows — SID")
+	fs.StringVar(user, "uid", *user, "то же, что user") // так службу запускают прежние установки
 	dev := fs.Bool("dev", false, "без TUN, маршрутов и kill switch, root не нужен")
 	if err := fs.Parse(args); err != nil {
-		return err
+		return false, err
 	}
 	cfg := engine.Config{
 		StatePath: filepath.Join(*dir, "state.json"),
@@ -224,38 +231,40 @@ func daemon(args []string) error {
 	} else {
 		sys, err := privileged(*bin)
 		if err != nil {
-			return err
+			return false, err
 		}
 		cfg.System, cfg.Tun, cfg.TunRoutes, cfg.DNSAddr = sys, true, system.TunRoutes, system.DNSListen
 		cfg.Runner.GID = runnerGID
 	}
 	umask()
 	if err := os.MkdirAll(*dir, 0o755); err != nil {
-		return err
+		return false, err
 	}
 	e, err := engine.New(cfg)
 	if err != nil {
-		return err
+		return false, err
 	}
-	l, err := ipc.Listen(*socket, *uid)
+	l, err := ipc.Listen(*socket, *user)
 	if err != nil {
-		return err
+		return false, err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	e.Resume()
 	go updates(ctx, e)
+	var restarting atomic.Bool
 	up := &update.Updater{Dir: *bin, Version: version, Key: updateKey}
 	err = ipc.Serve(ctx, l, e, func(dir string) error {
 		if err := up.Install(dir); err != nil {
 			return err
 		}
-		// Даём ответу уйти и завершаемся: launchd запустит новую версию, а она вернёт VPN.
+		// Даём ответу уйти и завершаемся: система запустит новую версию, а она вернёт VPN.
+		restarting.Store(true)
 		time.AfterFunc(300*time.Millisecond, stop)
 		return nil
 	})
 	e.Shutdown()
-	return err
+	return restarting.Load(), err
 }
 
 // updates обновляет подписки и списки сайтов по расписанию.
