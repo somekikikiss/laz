@@ -7,7 +7,6 @@ gui/.dart_tool/
 gui/build/
 gui/linux/
 gui/windows/
-gui/pubspec.lock
 gui/.metadata
 gui/android/
 gui/test/widget_test.dart

@@ -31,9 +31,8 @@ jobs:
         name: Проверка окна и снимки экранов
         run: |
           sudo apt-get update -qq && sudo apt-get install -yqq ninja-build libgtk-3-dev >/dev/null
-          cd gui && flutter pub get >/dev/null && flutter analyze --no-fatal-infos
+          cd gui && flutter pub get --enforce-lockfile >/dev/null && flutter analyze --no-fatal-infos
           FLUTTER_FONTS=$RUNNER_TEMP/flutter/bin/cache/artifacts/material_fonts flutter test --update-goldens
-          cp pubspec.lock test/shots/
       - run: scripts/build-gui.sh ${{ matrix.kind }}
       - if: matrix.kind == 'android-test'
         run: |
