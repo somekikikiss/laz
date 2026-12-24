@@ -33,17 +33,19 @@ date +"%T эмулятор загрузился"
 (cd gui && timeout 420 flutter test --reporter expanded integration_test/vpn_test.dart -d emulator-5554 --dart-define=LAZ_LINK="$link") > build/android-test.log 2>&1 &
 t=$!
 trap 'kill $srv 2>/dev/null; adb emu kill >/dev/null 2>&1 || true' EXIT
+# curl в образе Android нет, поэтому открываем сайты по HTTP через nc.
+web(){ local r; r=$(adb shell "(printf 'GET / HTTP/1.0\r\nHost: $1\r\n\r\n'; sleep ${2:-4}) | nc -w ${2:-4} $1 80" 2>&1 | head -c 200 | tr -d '\0'); [[ $r == HTTP/* ]] || { echo "ответ $1: ${r:-пусто}"; return 1; }; }
 bad(){ echo "ОШИБКА: $1"; tail -40 build/android-test.log; adb logcat -d | grep -iE 'laz|vpn' | tail -60; tail -20 build/srv.log; exit 1; }
 for n in $(seq 300); do grep -q LAZ-READY build/android-test.log && break; kill -0 $t 2>/dev/null || bad "приложение завершилось"; sleep 1; [ $n = 300 ] && bad "VPN не поднялся за отведённое время"; done
 tun=$(adb shell ip -o addr | sed -n 's/^[0-9]*: \(tun[0-9]*\) .*/\1/p' | head -1); echo "интерфейс: ${tun:-не виден}"
 echo "ок: VPN поднялся"
 sleep 3
-adb shell curl -sf -m 15 -o /dev/null https://www.wikipedia.org && echo "ок: сайт открывается" || bad "сайт через VPN"
+web www.wikipedia.org && echo "ок: сайт открывается" || bad "сайт через VPN"
 grep -q wikipedia build/access.log && echo "ок: трафик пришёл на сервер" || bad "трафик мимо сервера"
-adb shell curl -sf -m 15 -o /dev/null https://ya.ru || bad "ya.ru"
+web ya.ru || bad "ya.ru"
 grep -q 'ya\.ru' build/access.log && bad "ya.ru пошёл через сервер" || echo "ок: ya.ru идёт напрямую"
 kill -STOP $srv
-adb shell curl -s -m 5 -o /dev/null https://1.0.0.1 && bad "без сервера трафик ушёл мимо" || echo "ок: без сервера наружу не пройти"
+web 1.0.0.1 && bad "без сервера трафик ушёл мимо" || echo "ок: без сервера наружу не пройти"
 kill -CONT $srv
 wait $t || bad "тест приложения"
 [ -n "$(adb shell ip -o addr | grep "tun[0-9]")" ] && bad "туннель остался" || echo "ок: туннель закрыт"
