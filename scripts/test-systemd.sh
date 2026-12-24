@@ -30,9 +30,11 @@ J
 docker exec -d $srv /laz/xray run -c /tmp/c.json
 
 c="docker exec $cli" laz="docker exec -u me $cli /usr/lib/laz/laz"
+# Без grep -q: он закрывает поток раньше времени, и с pipefail удачная проверка иногда выглядит провалом.
+has(){ [[ $($laz status 2>/dev/null) == *"$1"* ]]; }
 ok(){ echo "ок: $1"; }
 bad(){ failed=$((failed+1)); echo "ОШИБКА: $1"; $laz status; $laz logs | tail -n 12; }
-on(){ for _ in $(seq 100); do $laz status 2>/dev/null | grep -q 'VPN подключён' && return 0; sleep 0.3; done; return 1; }
+on(){ for _ in $(seq 100); do has 'VPN подключён' && return 0; sleep 0.3; done; return 1; }
 web(){ $c curl -sf -m 15 -o /dev/null "$1"; }
 direct(){ $c curl -s -m 4 --interface eth0 -o /dev/null https://1.0.0.1; }
 
@@ -53,13 +55,13 @@ web https://www.wikipedia.org && ok "сайт открывается, имена
 docker exec $srv grep -q wikipedia /tmp/access && ok "трафик пришёл на сервер" || bad "трафик мимо сервера"
 direct && bad "kill switch пропустил мимо туннеля" || ok "мимо туннеля не пройти"
 
-$laz dns on >/dev/null; for _ in $(seq 40); do $laz status | grep -q 'DNS защищён' && break; sleep 0.3; done
-$laz status | grep -q 'DNS защищён' && ok "защита DNS включилась" || bad "защита DNS"
+$laz dns on >/dev/null; for _ in $(seq 40); do has 'DNS защищён' && break; sleep 0.3; done
+has 'DNS защищён' && ok "защита DNS включилась" || bad "защита DNS"
 $c resolvectl flush-caches; $c getent ahostsv4 www.kernel.org >/dev/null && ok "имена находятся через защиту DNS" || bad "имена через защиту DNS"
 $c systemctl kill -s KILL laz.service; sleep 0.3
 direct && bad "падение службы открыло сеть" || ok "падение службы не открывает сеть"
 on && ok "служба и VPN вернулись сами" || bad "возврат после падения"
-guarded(){ for _ in $(seq 40); do $c resolvectl dns laz0 2>/dev/null | grep -q 10.255.77.1 && return 0; sleep 0.3; done; return 1; }
+guarded(){ for _ in $(seq 40); do [[ $($c resolvectl dns laz0 2>/dev/null) == *10.255.77.1* ]] && return 0; sleep 0.3; done; return 1; }
 guarded && ok "защита DNS вернулась на новый туннель" || bad "DNS после падения"
 $c pkill -9 -x xray; sleep 1; on; guarded && ok "защита DNS пережила падение Xray" || bad "DNS после падения Xray"
 $c nft flush ruleset; for _ in $(seq 45); do $c nft list table inet laz >/dev/null 2>&1 && break; sleep 1; done

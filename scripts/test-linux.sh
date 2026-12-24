@@ -30,6 +30,8 @@ J
 docker exec -d $srv /laz/xray run -c /tmp/c.json
 c="docker exec $cli"
 laz="$c env LAZ_SOCKET=/run/laz.sock /laz/laz"
+# Без grep -q: он закрывает поток раньше времени, и с pipefail удачная проверка иногда выглядит провалом.
+has(){ [[ $($laz status 2>/dev/null) == *"$1"* ]]; }
 ok(){ echo "ок: $1"; }; bad(){ echo "ОШИБКА: $1"; $laz logs | tail -20 || true; $c ip route; exit 1; }
 $c /laz/system.test -test.run . >/dev/null && ok "правила nftables приняты" || bad "тесты системы"
 docker exec -d $cli sh -c '/laz/laz daemon --bin /laz --dir /tmp/laz --socket /run/laz.sock >/tmp/d.log 2>&1'
@@ -37,8 +39,8 @@ for _ in $(seq 50); do $laz status >/dev/null 2>&1 && break; sleep 0.1; done
 before=$($c ip route)
 echo "vless://$id@$ip:443?type=tcp&security=reality&sni=www.cloudflare.com&pbk=$pub&sid=ab&flow=xtls-rprx-vision#t" | docker exec -i -e LAZ_SOCKET=/run/laz.sock $cli /laz/laz add >/dev/null
 $laz up >/dev/null
-for _ in $(seq 100); do $laz status | grep -q 'VPN подключён' && break; sleep 0.2; done
-$laz status | grep -q 'kill switch включён' && ok "подключён, kill switch включён" || bad "подключение"
+for _ in $(seq 100); do has 'VPN подключён' && break; sleep 0.2; done
+has 'kill switch включён' && ok "подключён, kill switch включён" || bad "подключение"
 $c curl -sf -m 15 -o /dev/null https://www.wikipedia.org && ok "сайт открывается" || bad "сайт через VPN"
 docker exec $srv grep -q wikipedia /tmp/access && ok "трафик пришёл на сервер" || bad "трафик мимо сервера"
 $c curl -s -m 5 -o /dev/null --interface eth0 https://1.0.0.1 && bad "kill switch пропустил мимо туннеля" || ok "мимо туннеля не пройти"
@@ -50,8 +52,8 @@ $c pkill -9 -x laz; sleep 0.5
 $c curl -s -m 5 -o /dev/null https://1.0.0.1 --interface eth0 && bad "после падения службы kill switch снялся" || ok "падение службы не открывает сеть"
 $c pkill -x xray || true
 docker exec -d $cli sh -c '/laz/laz daemon --bin /laz --dir /tmp/laz --socket /run/laz.sock >/tmp/d.log 2>&1'
-for _ in $(seq 100); do $laz status 2>/dev/null | grep -q 'VPN подключён' && break; sleep 0.2; done
-$laz status | grep -q 'VPN подключён' && ok "после падения VPN вернулся сам" || bad "возврат после падения"
+for _ in $(seq 100); do has 'VPN подключён' && break; sleep 0.2; done
+has 'VPN подключён' && ok "после падения VPN вернулся сам" || bad "возврат после падения"
 $laz down >/dev/null
 [ "$($c ip route)" = "$before" ] && ok "маршруты вернулись" || bad "маршруты остались"
 ! $c nft list table inet laz >/dev/null 2>&1 && ok "правила nftables убраны" || bad "nftables остались"
