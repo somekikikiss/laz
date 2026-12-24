@@ -41,6 +41,9 @@ for n in $(seq 300); do grep -q LAZ-READY build/android-test.log && break; kill 
 tun=$(adb shell ip -o addr | sed -n 's/^[0-9]*: \(tun[0-9]*\) .*/\1/p' | head -1); echo "интерфейс: ${tun:-не виден}"
 echo "ок: VPN поднялся"
 sleep 3
+# По отдельности: соединение по адресу, поиск имени и всё вместе. По времени видно, что тормозит.
+adb shell 'for i in 1 2 3; do echo "адрес, попытка $i"; time sh -c "(printf \"GET / HTTP/1.0\r\n\r\n\"; sleep 2) | nc -w 10 1.0.0.1 80 | head -n 1"; done; for h in example.com example.org; do echo "имя $h"; time ping -c 1 -W 1 $h | head -n 1; done' 2>&1 | grep -v '^$\|user\|system'
+tail -12 build/access.log
 try www.wikipedia.org && echo "ок: сайт открывается" || bad "сайт через VPN"
 grep -q wikipedia build/access.log && echo "ок: трафик пришёл на сервер" || bad "трафик мимо сервера"
 try ya.ru || bad "ya.ru"
@@ -50,5 +53,6 @@ web 1.0.0.1 && bad "без сервера трафик ушёл мимо" || ech
 kill -CONT $srv
 wait $t || bad "тест приложения"
 [ -n "$(adb shell ip -o addr | grep "tun[0-9]")" ] && bad "туннель остался" || echo "ок: туннель закрыт"
+tail -25 build/access.log; adb logcat -d -s Laz:I | tail; adb shell dumpsys connectivity | grep -E "^ *(NetworkAgentInfo|Active default)" | cut -c1-200
 sed -n "/Журнал/,/конец журнала/p" build/android-test.log
 echo "ок: приложение подключилось и отключилось"

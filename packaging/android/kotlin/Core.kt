@@ -3,6 +3,8 @@ package local.laz.app
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
+import android.util.Log
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
@@ -50,8 +52,14 @@ object Core {
         app.getSystemService(ConnectivityManager::class.java)
             .registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 private var current: Network? = null
-                override fun onAvailable(network: Network) { current = network; Core.network(network.toString()) }
-                override fun onLost(network: Network) { if (network == current) Core.network("") }
+                // Вызывается сразу после подключения сети и при каждом изменении её свойств.
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    if (network == current || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
+                    Log.i("Laz", "сеть $current -> $network")
+                    current = network
+                    Core.network(network.toString())
+                }
+                override fun onLost(network: Network) { if (network == current) { current = null; Core.network("") } }
             })
         start(app.filesDir.path, File(app.applicationInfo.nativeLibraryDir, "libxray.so").path, info.versionName ?: "")
         ready = true
