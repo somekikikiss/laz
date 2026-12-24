@@ -20,6 +20,7 @@ mkdir -p "$dir"
 curl -fsSL --retry 3 --max-time 300 -o "$dir.zip" "https://github.com/XTLS/Xray-core/releases/download/$version/Xray-$asset.zip"
 if command -v sha256sum >/dev/null; then echo "$sha  $dir.zip" | sha256sum -c - >/dev/null
 else echo "$sha  $dir.zip" | shasum -a 256 -c - >/dev/null; fi
-unzip -qo "$dir.zip" -d "$dir"
+if command -v unzip >/dev/null; then unzip -qo "$dir.zip" -d "$dir"
+else "$SYSTEMROOT/System32/tar.exe" -xf "$dir.zip" -C "$dir"; fi # Windows
 rm "$dir.zip"
 touch "$dir/.$sha"
