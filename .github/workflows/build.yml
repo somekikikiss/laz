@@ -47,7 +47,8 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.kind }}
-          path: |
-            build/dist/
-            gui/test/shots/
+          path: build/dist/
           retention-days: 7
+      - if: matrix.kind == 'linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: shots, path: gui/test/shots/, retention-days: 7}

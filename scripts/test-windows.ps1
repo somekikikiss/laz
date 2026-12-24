@@ -15,10 +15,14 @@ function Build($dir, $version) {
 Build $b '0.0.1'; Build "$b\new" '0.0.2'
 & "$b\lazsign.exe" sign "$b\sign.key" "$b\new" '0.0.2'; if ($LASTEXITCODE) { exit 1 }
 $laz = "$b\laz.exe"; $svcdir = "$env:ProgramFiles\Laz\service"
+# Если уйти с включённым kill switch, сервер сборки останется без сети и зависнет.
+function Clean { & $laz down *> $null; & $laz uninstall; Get-Process xray, laz -ErrorAction SilentlyContinue | Stop-Process -Force }
+trap { Write-Host "ОШИБКА: $_ $($_.InvocationInfo.PositionMessage)"; & $laz logs; Clean; exit 1 }
 function Ok($m) { Write-Host "ок: $m" }
 function Bad($m) {
   Write-Host "ОШИБКА: $m"; & $laz status; & $laz logs; route print -4; Get-Content "$b\srv.log" -Tail 20 -ErrorAction SilentlyContinue
-  Get-WinEvent -LogName System -MaxEvents 15 | Format-Table TimeCreated, Message -Wrap; exit 1
+  Get-WinEvent -LogName System -MaxEvents 15 | Format-Table TimeCreated, Message -Wrap
+  Clean; exit 1
 }
 function Web($url, [string[]]$more) { curl.exe -s -m 15 -o NUL @more $url; return $LASTEXITCODE -eq 0 }
 function WaitOn { foreach ($i in 1..100) { if ((& $laz status 2>$null) -match 'VPN подключён') { return $true }; Start-Sleep -Milliseconds 300 }; return $false }

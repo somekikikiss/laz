@@ -55,7 +55,7 @@ func reply(env *C.JNIEnv, v ipc.Response) C.jbyteArray {
 }
 
 //export Java_local_laz_app_Core_start
-func Java_local_laz_app_Core_start(env *C.JNIEnv, _ C.jclass, jdir, jxray, jversion C.jstring) {
+func Java_local_laz_app_Core_start(env *C.JNIEnv, cls C.jclass, jdir, jxray, jversion C.jstring) {
 	mu.Lock()
 	defer mu.Unlock()
 	if core != nil {
@@ -91,7 +91,7 @@ func Java_local_laz_app_Core_start(env *C.JNIEnv, _ C.jclass, jdir, jxray, jvers
 }
 
 //export Java_local_laz_app_Core_call
-func Java_local_laz_app_Core_call(env *C.JNIEnv, _ C.jclass, request C.jbyteArray) C.jbyteArray {
+func Java_local_laz_app_Core_call(env *C.JNIEnv, cls C.jclass, request C.jbyteArray) C.jbyteArray {
 	b := make([]byte, int(C.length(env, request))+1)
 	C.copy(env, request, unsafe.Pointer(&b[0]), C.int(len(b)-1))
 	mu.Lock()
@@ -108,14 +108,14 @@ func Java_local_laz_app_Core_call(env *C.JNIEnv, _ C.jclass, request C.jbyteArra
 }
 
 //export Java_local_laz_app_Core_network
-func Java_local_laz_app_Core_network(env *C.JNIEnv, _ C.jclass, id C.jstring) {
+func Java_local_laz_app_Core_network(env *C.JNIEnv, cls C.jclass, id C.jstring) {
 	net.SetNetwork(text(env, id))
 }
 
 // Core_tun забирает туннель себе и закрывает прежний. -1 — закрыть.
 //
 //export Java_local_laz_app_Core_tun
-func Java_local_laz_app_Core_tun(_ *C.JNIEnv, _ C.jclass, fd C.jint) {
+func Java_local_laz_app_Core_tun(env *C.JNIEnv, cls C.jclass, fd C.jint) {
 	mu.Lock()
 	old := tun
 	tun = nil

@@ -17,7 +17,7 @@ jobs:
           - {os: windows-latest, target: windows-amd64}
           - {os: macos-latest, target: macos-arm64}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 12
     defaults:
       run:
         shell: bash
@@ -32,4 +32,5 @@ jobs:
         run: scripts/test-linux.sh
       - if: runner.os == 'Windows'
         shell: pwsh
+        timeout-minutes: 6
         run: scripts/test-windows.ps1
