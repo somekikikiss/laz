@@ -3,6 +3,7 @@ package xray
 
 import (
 	"encoding/json"
+	"net/netip"
 	"strings"
 
 	"laz/internal/link"
@@ -153,6 +154,9 @@ func sockopt(iface string) obj {
 
 func outbound(tag string, t Target, iface string) obj {
 	v := t.Link
+	if a, err := netip.ParseAddr(t.IP); err == nil && a.IsLoopback() {
+		iface = "" // до локального адреса через Wi-Fi не дойти
+	}
 	stream := obj{"network": v.Network, "security": v.Security, "sockopt": sockopt(iface)}
 	switch v.Security {
 	case "reality":

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -55,7 +56,7 @@ func (r Runner) Start(config []byte, probe Probe) (*Process, error) {
 		sc.Buffer(nil, 1<<20)
 		for sc.Scan() {
 			line = sc.Text()
-			if r.Log != nil {
+			if r.Log != nil && strings.Contains(line, "[") && !strings.Contains(line, "[Info]") { // без приветствия Xray
 				r.Log(line)
 			}
 		}
@@ -81,6 +82,8 @@ func (r Runner) Start(config []byte, probe Probe) (*Process, error) {
 	return nil, fmt.Errorf("Xray не ответил за 10 секунд")
 }
 
+var missingListRe = regexp.MustCompile(`failed to check code (\S+) from (\S+)`)
+
 // Test проверяет конфиг, ничего не запуская.
 func (r Runner) Test(config []byte) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -90,6 +93,9 @@ func (r Runner) Test(config []byte) error {
 	cmd.Stdin = bytes.NewReader(config)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		if m := missingListRe.FindStringSubmatch(string(out)); m != nil {
+			return fmt.Errorf("в %s нет списка %q", m[2], strings.ToLower(m[1]))
+		}
 		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 		last := lines[len(lines)-1]
 		if i := strings.LastIndex(last, " > "); i >= 0 {

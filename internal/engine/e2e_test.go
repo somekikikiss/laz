@@ -249,8 +249,8 @@ func TestRulesAndReload(t *testing.T) {
 	_, _, _ = e.AddLinks(s.link)
 	_ = e.Connect("")
 	waitFor(t, e, "подключение", isOn)
-	if err := e.SetRules([]model.Rule{{Action: model.Direct, Value: "geosite:no-such-list", Enabled: true}}); err == nil {
-		t.Error("несуществующий список принят")
+	if err := e.SetRules([]model.Rule{{Action: model.Direct, Value: "geosite:no-such-list", Enabled: true}}); err == nil || !strings.Contains(err.Error(), "no-such-list") {
+		t.Error("несуществующий список:", err)
 	}
 	if err := e.SetRules([]model.Rule{{Action: model.Direct, Value: "example.ru", Enabled: true}, {Action: model.Block, Value: "geosite:category-ads-all", Enabled: true}}); err != nil {
 		t.Fatal(err)

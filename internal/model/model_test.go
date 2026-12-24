@@ -9,15 +9,15 @@ import (
 func TestNormalizeRule(t *testing.T) {
 	for in, want := range map[string]string{
 		"https://Example.ru/path?x=1": "domain:example.ru",
-		"*.example.org":             "domain:example.org",
-		"example.com:8443":       "domain:example.com",
-		"full:a.example.com":     "full:a.example.com",
-		"geosite:Steam":          "geosite:steam",
-		"geoip:ru":               "geoip:ru",
-		"10.1.2.3/8":             "10.0.0.0/8",
-		"1.1.1.1":                "1.1.1.1",
-		"2001:db8::1":            "2001:db8::1",
-		"keyword:google":         "keyword:google",
+		"*.example.org":               "domain:example.org",
+		"example.com:8443":            "domain:example.com",
+		"full:a.example.com":          "full:a.example.com",
+		"geosite:Steam":               "geosite:steam",
+		"geoip:ru":                    "geoip:ru",
+		"10.1.2.3/8":                  "10.0.0.0/8",
+		"1.1.1.1":                     "1.1.1.1",
+		"2001:db8::1":                 "2001:db8::1",
+		"keyword:google":              "keyword:google",
 	} {
 		r, err := NormalizeRule(Rule{Action: Direct, Value: in})
 		if err != nil || r.Value != want {

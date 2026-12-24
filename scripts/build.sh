@@ -1,0 +1,30 @@
+#!/bin/bash
+# Собирает build/Laz.app. Нужны Go и Command Line Tools, Xcode не нужен.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+scripts/fetch-xray.sh
+app=build/Laz.app
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/bin"
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$app/Contents/Resources/bin/laz" ./cmd/laz &
+go_pid=$!
+swiftc -parse-as-library -O -target arm64-apple-macos14 app/*.swift -o "$app/Contents/MacOS/Laz"
+wait "$go_pid"
+cp build/xray/{xray,geoip.dat,geosite.dat} "$app/Contents/Resources/bin/"
+cp build/xray/LICENSE "$app/Contents/Resources/Xray-LICENSE.txt"
+cp scripts/install.sh scripts/uninstall.sh "$app/Contents/Resources/"
+cat > "$app/Contents/Info.plist" <<'P'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.laz.app</string>
+<key>CFBundleName</key><string>Laz</string>
+<key>CFBundleExecutable</key><string>Laz</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleDevelopmentRegion</key><string>ru</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+</dict></plist>
+P
+codesign --force --sign - "$app/Contents/Resources/bin/laz"
+codesign --force --sign - "$app"
+echo "Готово: $app"
