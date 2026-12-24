@@ -36,8 +36,11 @@ trap 'kill $srv 2>/dev/null; adb emu kill >/dev/null 2>&1 || true' EXIT
 # curl в образе Android нет, поэтому открываем сайты по HTTP через nc.
 web(){ local r; r=$(adb shell "(printf 'GET / HTTP/1.0\r\nHost: $1\r\n\r\n'; sleep ${2:-4}) | nc -w ${2:-4} $1 80" 2>&1 | head -c 200 | tr -d '\0'); [[ $r == HTTP/* ]] || { echo "ответ $1: ${r:-пусто}"; return 1; }; }
 try(){ for _ in 1 2 3 4; do web "$1" 8 && return 0; done; return 1; } # эмулятор медленный, и связь может как раз переподключаться
-bad(){ echo "ОШИБКА: $1"; wait $t; tail -60 build/android-test.log; tail -20 build/access.log; adb logcat -d | grep -iE 'local.laz.app: |Vpn  |libxray' | tail -15; tail -20 build/srv.log; exit 1; }
-for n in $(seq 300); do grep -q LAZ-READY build/android-test.log && break; kill -0 $t 2>/dev/null || bad "приложение завершилось"; sleep 1; [ $n = 300 ] && bad "VPN не поднялся за отведённое время"; done
+bad(){ set +e; echo "ОШИБКА: $1"
+  for _ in $(seq ${2:-120}); do kill -0 $t 2>/dev/null || break; sleep 1; done # тест сам напечатает журнал, но может и зависнуть
+  echo "окно: $(adb shell dumpsys activity activities | grep -m1 -i resumedactivity)"; echo "разрешение: $(adb shell appops get local.laz.app ACTIVATE_VPN)"
+  tail -60 build/android-test.log; tail -20 build/access.log; adb logcat -d | grep -iE 'local.laz.app: |Laz  |Vpn  |libxray|flutter |AndroidRuntime' | tail -40; tail -20 build/srv.log; exit 1; }
+for n in $(seq 200); do grep -q LAZ-READY build/android-test.log && break; kill -0 $t 2>/dev/null || bad "приложение завершилось"; sleep 1; [ $n = 200 ] && bad "VPN не поднялся за отведённое время" 1; done
 tun=$(adb shell ip -o addr | sed -n 's/^[0-9]*: \(tun[0-9]*\) .*/\1/p' | head -1); echo "интерфейс: ${tun:-не виден}"
 echo "ок: VPN поднялся"
 sleep 3
