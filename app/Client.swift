@@ -19,6 +19,7 @@ struct Settings: Codable, Equatable {
     var killSwitch = true, autoSelect = true, ruDirect = true, global = false
     var bypassHosts: [String] = []
     var subHours = 12
+    var dnsProtect = false, geoAuto = true
 }
 
 struct Status: Codable, Equatable {
@@ -29,6 +30,18 @@ struct Status: Codable, Equatable {
     var subscriptions: [Subscription] = []
     var rules: [Rule] = []
     var settings = Settings()
+    var version = ""
+    var traffic = Traffic()
+    var dnsOn = false, dnsError = ""
+    var geoCheckedAt = 0, geoError = "", geoBusy = false
+}
+
+struct Traffic: Codable, Equatable {
+    var down = 0, up = 0, downRate = 0, upRate = 0
+}
+
+struct SiteCheck: Codable, Equatable {
+    var host, ip, route, reason: String
 }
 
 struct Request: Encodable {
@@ -42,6 +55,7 @@ struct Response: Decodable {
     var error, info: String?
     var status: Status?
     var logs: [String]?
+    var check: SiteCheck?
 }
 
 struct LazError: LocalizedError {
@@ -95,6 +109,15 @@ func callDaemon(_ request: Request) throws -> Response {
     return response
 }
 
+let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+
+/// Переводит «госуслуги.рф» в вид xn--…, который понимает служба. Остальное не меняет.
+func asciiHost(_ text: String) -> String {
+    let text = text.trimmingCharacters(in: .whitespaces)
+    guard !text.allSatisfy(\.isASCII) else { return text }
+    return URL(string: text.contains("://") ? text : "https://" + text)?.host() ?? text
+}
+
 @MainActor
 final class Store: ObservableObject {
     @Published var status = Status()
@@ -103,6 +126,9 @@ final class Store: ObservableObject {
     @Published var busy = false
     @Published var logs: [String] = []
     @Published var notice: String?
+    @Published var outdated = false // служба осталась от другой версии приложения
+    @Published var site: SiteCheck?
+    @Published var checking = false
 
     init() {
         Task { [weak self] in
@@ -123,7 +149,12 @@ final class Store: ObservableObject {
         case .success(let r):
             if let s = r.status, s != status { status = s }
             if !online { online = true }
-        case .failure:
+            let old = r.status.map { $0.version != appVersion } ?? true
+            if outdated != old { outdated = old }
+        case .failure(let e):
+            // Старая служба не знает новых полей, поэтому её ответ не разбирается.
+            let old = e is DecodingError
+            if outdated != old { outdated = old }
             if online { online = false }
         }
         if !loaded { loaded = true }
@@ -142,6 +173,19 @@ final class Store: ObservableObject {
             case .failure(let e):
                 notice = e.localizedDescription
                 await refresh()
+            }
+        }
+    }
+
+    func check(_ text: String) {
+        checking = true
+        Task {
+            let request = Request(cmd: "check", text: asciiHost(text))
+            let result = await Task.detached { Result { try callDaemon(request) } }.value
+            checking = false
+            switch result {
+            case .success(let r): site = r.check
+            case .failure(let e): site = nil; notice = e.localizedDescription
             }
         }
     }

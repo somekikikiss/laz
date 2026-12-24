@@ -2,10 +2,11 @@ import SwiftUI
 
 struct HomeView: View {
     @EnvironmentObject var store: Store
+    @EnvironmentObject var updates: Updates
 
     var body: some View {
         let s = store.status, look = Look(store)
-        VStack(spacing: 24) {
+        VStack(spacing: 20) {
             PowerButton(light: look.light, waiting: s.phase == "connecting" || s.phase == "reconnecting") { store.toggle() }
                 .disabled(s.servers.isEmpty || store.busy)
                 .accessibilityLabel(s.phase == "off" ? "Подключить" : "Отключить")
@@ -44,12 +45,48 @@ struct HomeView: View {
                 }
                 .pickerStyle(.segmented).labelsHidden()
                 // Место занято всегда, чтобы кнопка не прыгала.
-                Label("Kill switch включён", systemImage: "lock.fill").font(.callout).foregroundStyle(.secondary)
-                    .opacity(s.killSwitchOn ? 1 : 0).accessibilityHidden(!s.killSwitchOn)
+                TrafficView(traffic: s.traffic).opacity(s.phase == "off" ? 0 : 1).accessibilityHidden(s.phase == "off")
+                HStack(spacing: 16) {
+                    if s.killSwitchOn { Label("Kill switch", systemImage: "lock.fill") }
+                    if s.dnsOn { Label("DNS защищён", systemImage: "checkmark.shield.fill") }
+                    if !s.killSwitchOn && !s.dnsOn { Text(" ") }
+                }
+                .font(.callout).foregroundStyle(.secondary)
             }
             .frame(width: 300)
         }
         .padding().frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .bottom) {
+            if let version = updates.found { Link("Вышла версия \(version)", destination: Updates.page).font(.callout).padding(12) }
+        }
+    }
+}
+
+/// Скорость сейчас и объём с момента включения. Считается всё, что прошло через Laz, вместе с сайтами «напрямую».
+struct TrafficView: View {
+    let traffic: Traffic
+
+    var body: some View {
+        HStack {
+            column("arrow.down", "Принято", traffic.downRate, traffic.down)
+            Divider().frame(height: 28)
+            column("arrow.up", "Отправлено", traffic.upRate, traffic.up)
+        }
+        .help("Всё, что прошло через Laz с момента включения, вместе с сайтами «напрямую»")
+    }
+
+    private func column(_ icon: String, _ name: String, _ rate: Int, _ total: Int) -> some View {
+        VStack(spacing: 2) {
+            Label(size(rate) + "/с", systemImage: icon).fontWeight(.medium)
+            Text("всего " + size(total)).font(.caption).foregroundStyle(.secondary)
+        }
+        .monospacedDigit().frame(maxWidth: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(name): \(size(total)), скорость \(size(rate)) в секунду")
+    }
+
+    private func size(_ bytes: Int) -> String {
+        Int64(bytes).formatted(.byteCount(style: .decimal, spellsOutZero: false).locale(Locale(identifier: "ru_RU")))
     }
 }
 
@@ -176,10 +213,18 @@ struct RulesView: View {
     @State private var value = ""
     @State private var action = "direct"
 
+    @State private var site = ""
+
     private static let actions = [("proxy", "Через VPN"), ("direct", "Напрямую"), ("block", "Блокировать")]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                TextField("Куда пойдёт сайт? Например, youtube.com", text: $site).onSubmit(check)
+                Button("Проверить", action: check).disabled(site.isEmpty || store.checking)
+            }
+            if let result = store.site { SiteCheckView(result: result, connected: store.status.phase == "on") }
+            Divider()
             Toggle("Российские сайты и адреса напрямую",
                    isOn: Binding(get: { store.status.settings.ruDirect }, set: { v in store.change { $0.ruDirect = v } }))
             HStack {
@@ -218,15 +263,44 @@ struct RulesView: View {
         store.send(Request(cmd: "rules", rules: rules))
     }
 
+    private func check() {
+        if !site.isEmpty { store.check(site) }
+    }
+
     private func add() {
         guard !value.isEmpty else { return }
-        edit { $0.append(Rule(action: action, value: value, enabled: true)) }
+        edit { $0.append(Rule(action: action, value: asciiHost(value), enabled: true)) }
         value = ""
+    }
+}
+
+struct SiteCheckView: View {
+    let result: SiteCheck, connected: Bool
+
+    var body: some View {
+        let (icon, title) = switch result.route {
+        case "proxy": ("lock.fill", "через VPN")
+        case "direct": ("arrow.right", "напрямую")
+        case "block": ("nosign", "заблокирован")
+        default: ("arrow.triangle.swap", "через другой VPN")
+        }
+        let details = result.reason + (result.ip.isEmpty ? "" : " · " + result.ip)
+        VStack(alignment: .leading, spacing: 2) {
+            Label("\(result.host) — \(title)", systemImage: icon).fontWeight(.medium)
+            Text(details.prefix(1).uppercased() + details.dropFirst())
+                .font(.caption).foregroundStyle(.secondary)
+            if !connected { Text("VPN сейчас выключен: так будет после подключения.").font(.caption).foregroundStyle(.secondary) }
+        }
+        .textSelection(.enabled)
+        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(.quaternary.opacity(0.5)))
+        .accessibilityElement(children: .combine)
     }
 }
 
 struct SettingsView: View {
     @EnvironmentObject var store: Store
+    @EnvironmentObject var updates: Updates
     @State private var host = ""
     @State private var confirmUninstall = false
 
@@ -242,6 +316,14 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle("Автовыбор сервера", isOn: bind(\.autoSelect))
                 Text("Переходит на самый быстрый живой сервер, когда текущий перестал отвечать.").font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                Toggle("Защита DNS", isOn: bind(\.dnsProtect))
+                Text("Названия зарубежных сайтов спрашиваются через VPN, их не видят провайдер и рабочая сеть. Российские сайты и домены из правил «Напрямую» — как раньше. Если рабочий сайт перестал открываться, добавьте для него такое правило.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if !store.status.dnsError.isEmpty {
+                    Label("Не включилась: " + store.status.dnsError, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.red)
+                }
             }
             Section("Адреса мимо VPN и kill switch") {
                 ForEach(store.status.settings.bypassHosts, id: \.self) { h in
@@ -265,6 +347,30 @@ struct SettingsView: View {
                 Picker("Обновлять", selection: Binding(get: { store.status.settings.subHours }, set: { v in store.change { $0.subHours = v } })) {
                     Text("вручную").tag(0)
                     ForEach([6, 12, 24], id: \.self) { Text("каждые \($0) ч").tag($0) }
+                }
+            }
+            Section("Списки российских сайтов") {
+                Toggle("Обновлять раз в неделю", isOn: bind(\.geoAuto))
+                HStack {
+                    Text(store.status.geoCheckedAt == 0 ? "Ещё не обновлялись, стоят из сборки"
+                        : "Проверены " + Date(timeIntervalSince1970: TimeInterval(store.status.geoCheckedAt))
+                            .formatted(.dateTime.day().month().hour().minute().locale(Locale(identifier: "ru_RU"))))
+                    Spacer()
+                    if store.status.geoBusy { ProgressView().controlSize(.small) }
+                    Button("Обновить") { store.send(Request(cmd: "geo-update")) }.disabled(store.status.geoBusy || store.busy)
+                }
+                if !store.status.geoError.isEmpty { Text(store.status.geoError).font(.caption).foregroundStyle(.red) }
+                Text("Около 30 МБ с GitHub. Новые списки начинают работать со следующего подключения.").font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Версия") {
+                Toggle("Проверять обновления раз в день", isOn: $updates.auto)
+                HStack {
+                    Text("Laz \(appVersion)")
+                    if !updates.message.isEmpty { Text(updates.message).foregroundStyle(.secondary) }
+                    Spacer()
+                    if updates.busy { ProgressView().controlSize(.small) }
+                    if updates.found != nil { Link("Открыть страницу", destination: Updates.page) }
+                    Button("Проверить") { Task { await updates.check() } }.disabled(updates.busy)
                 }
             }
             Section("Служба") {

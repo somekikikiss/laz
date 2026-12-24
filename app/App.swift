@@ -3,10 +3,11 @@ import SwiftUI
 @main
 struct LazApp: App {
     @StateObject private var store = Store()
+    @StateObject private var updates = Updates()
 
     var body: some Scene {
         Window("Laz", id: "main") {
-            RootView().environmentObject(store).frame(minWidth: 720, minHeight: 480)
+            RootView().environmentObject(store).environmentObject(updates).frame(minWidth: 720, minHeight: 540)
         }
         MenuBarExtra {
             MenuContent().environmentObject(store)
@@ -110,7 +111,7 @@ struct RootView: View {
             Group {
                 if !store.loaded {
                     ProgressView()
-                } else if !store.online {
+                } else if !store.online || store.outdated {
                     InstallView()
                 } else {
                     switch page ?? .home {
@@ -138,14 +139,16 @@ struct InstallView: View {
     var body: some View {
         ContentUnavailableView {
             Label {
-                Text("Нужна системная служба")
+                Text(store.outdated ? "Обновите системную службу" : "Нужна системная служба")
             } icon: {
                 Logo(light: Theme.dusk).frame(width: 56, height: 56).padding(22).background(Circle().fill(Theme.night))
             }
         } description: {
-            Text("Она создаёт туннель и управляет маршрутами. macOS один раз спросит пароль администратора.")
+            Text(store.outdated
+                ? "Приложение новее службы. Серверы и правила сохранятся, VPN прервётся на несколько секунд. macOS спросит пароль администратора."
+                : "Она создаёт туннель и управляет маршрутами. macOS один раз спросит пароль администратора.")
         } actions: {
-            Button("Установить службу") { store.install() }.buttonStyle(.borderedProminent).disabled(store.busy)
+            Button(store.outdated ? "Обновить службу" : "Установить службу") { store.install() }.buttonStyle(.borderedProminent).disabled(store.busy)
         }
     }
 }

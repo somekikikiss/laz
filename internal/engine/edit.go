@@ -215,7 +215,7 @@ func (e *Engine) SetRules(rules []model.Rule) error {
 	if err != nil {
 		return err
 	}
-	if err := e.cfg.Runner.Test(conf); err != nil {
+	if err := e.runner().Test(conf); err != nil {
 		return err
 	}
 	e.mu.Lock()
@@ -248,7 +248,7 @@ func (e *Engine) SetSettings(s model.Settings) error {
 	if old.KillSwitch != s.KillSwitch || hosts {
 		err = e.applyKillSwitch(true)
 	}
-	if hosts || old.RuDirect != s.RuDirect || old.Global != s.Global {
+	if hosts || old.RuDirect != s.RuDirect || old.Global != s.Global || old.DNSProtect != s.DNSProtect {
 		e.reload()
 	}
 	return err

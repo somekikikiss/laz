@@ -51,6 +51,8 @@ type Settings struct {
 	Global      bool     `json:"global"`       // всё через VPN, правила «напрямую» не действуют
 	BypassHosts []string `json:"bypass_hosts"` // IPv4-адреса мимо туннеля и kill switch
 	SubHours    int      `json:"sub_hours"`    // период обновления подписок, 0 — вручную
+	DNSProtect  bool     `json:"dns_protect"`  // запросы DNS через туннель
+	GeoAuto     bool     `json:"geo_auto"`     // раз в неделю обновлять списки доменов и адресов
 }
 
 type State struct {
@@ -64,10 +66,13 @@ type State struct {
 	Active  bool   `json:"active"`
 	BootID  string `json:"boot_id"`
 	PFToken string `json:"pf_token,omitempty"`
+
+	GeoCheckedAt time.Time `json:"geo_checked_at"`
+	GeoError     string    `json:"geo_error,omitempty"`
 }
 
 func Default() State {
-	return State{Settings: Settings{KillSwitch: true, AutoSelect: true, RuDirect: true, SubHours: 12}}
+	return State{Settings: Settings{KillSwitch: true, AutoSelect: true, RuDirect: true, SubHours: 12, GeoAuto: true}}
 }
 
 func NewID() string {

@@ -26,6 +26,8 @@ const (
 	groupID       = 4499 // группа Xray и демона, по ней их пропускает kill switch
 )
 
+var version = "dev" // подставляет scripts/build.sh
+
 const usage = `laz — управление VPN
 
   laz status              состояние и список серверов
@@ -37,6 +39,10 @@ const usage = `laz — управление VPN
   laz ping                замерить задержку
   laz rule ДЕЙСТВИЕ ЧТО   добавить правило: proxy, direct или block; например laz rule direct example.ru
   laz bypass IP           адрес мимо туннеля и kill switch
+  laz check САЙТ          каким путём пойдёт сайт
+  laz dns on|off          защита DNS
+  laz geo-update          обновить списки российских сайтов
+  laz version             версия
   laz logs                журнал
 `
 
@@ -55,6 +61,10 @@ func run(args []string) error {
 	if args[0] == "daemon" {
 		return daemon(args[1:])
 	}
+	if args[0] == "version" {
+		fmt.Println(version)
+		return nil
+	}
 	socket := defaultSocket
 	if s := os.Getenv("LAZ_SOCKET"); s != "" {
 		socket = s
@@ -68,7 +78,9 @@ func run(args []string) error {
 	}
 	req := ipc.Request{Cmd: args[0]}
 	switch args[0] {
-	case "status", "ping", "sub-update", "logs":
+	case "status", "ping", "sub-update", "geo-update", "logs":
+	case "check":
+		req.Text = arg(1)
 	case "up":
 		req.Cmd, req.ID = "connect", arg(1)
 	case "down":
@@ -79,12 +91,20 @@ func run(args []string) error {
 			return err
 		}
 		req.Text = string(b)
-	case "rule", "bypass":
+	case "rule", "bypass", "dns":
 		cur, err := call(ipc.Request{Cmd: "status"})
 		if err != nil {
 			return err
 		}
-		if args[0] == "rule" {
+		switch args[0] {
+		case "dns":
+			if arg(1) != "on" && arg(1) != "off" {
+				return errors.New("нужно: laz dns on|off")
+			}
+			s := cur.Status.Settings
+			s.DNSProtect = arg(1) == "on"
+			req = ipc.Request{Cmd: "settings", Settings: &s}
+		case "rule":
 			if len(args) != 3 {
 				return errors.New("нужно: laz rule proxy|direct|block домен-или-IP")
 			}
@@ -93,7 +113,7 @@ func run(args []string) error {
 				return err
 			}
 			req = ipc.Request{Cmd: "rules", Rules: append(cur.Status.Rules, rule)}
-		} else {
+		case "bypass":
 			s := cur.Status.Settings
 			s.BypassHosts = append(s.BypassHosts, arg(1))
 			req = ipc.Request{Cmd: "settings", Settings: &s}
@@ -115,6 +135,11 @@ func run(args []string) error {
 		}
 		return nil
 	}
+	if c := resp.Check; c != nil {
+		names := map[string]string{"proxy": "через VPN", "direct": "напрямую", "block": "заблокирован", "other": "через другой VPN"}
+		fmt.Printf("%s: %s — %s\n", c.Host, names[c.Route], c.Reason)
+		return nil
+	}
 	printStatus(resp.Status)
 	return nil
 }
@@ -128,7 +153,16 @@ func printStatus(s *engine.Snapshot) {
 	if s.KillSwitchOn {
 		fmt.Print(", kill switch включён")
 	}
+	if s.DNSOn {
+		fmt.Print(", DNS защищён")
+	}
 	fmt.Println()
+	if t := s.Traffic; s.Phase != engine.Off {
+		fmt.Printf("Трафик: принято %.1f МБ, отправлено %.1f МБ\n", float64(t.Down)/1e6, float64(t.Up)/1e6)
+	}
+	if s.DNSError != "" {
+		fmt.Println("Защита DNS:", s.DNSError)
+	}
 	for _, v := range s.Servers {
 		mark, delay := " ", ""
 		if v.ID == s.SelectedID {
@@ -151,6 +185,7 @@ func (devSystem) AddBypass(string, string) error                { return nil }
 func (devSystem) DeleteBypass(string, string)                   {}
 func (devSystem) KillSwitchOn(string, []string) (string, error) { return "", nil }
 func (devSystem) KillSwitchOff(string) error                    { return nil }
+func (devSystem) SetDNS(string) (func(), error)                 { return func() {}, nil }
 
 func daemon(args []string) error {
 	fs := flag.NewFlagSet("daemon", flag.ContinueOnError)
@@ -167,6 +202,10 @@ func daemon(args []string) error {
 		BootID:    system.BootID(),
 		Runner:    xray.Runner{Dir: *bin},
 		ProbeURLs: []string{"https://www.gstatic.com/generate_204", "https://cp.cloudflare.com/generate_204"},
+		DoH:       []string{"https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"},
+		GeoDir:    filepath.Join(*dir, "geo"),
+		GeoURL:    "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/",
+		Version:   version,
 	}
 	if *dev {
 		cfg.System = devSystem{}
@@ -178,6 +217,7 @@ func daemon(args []string) error {
 			return err
 		}
 		cfg.System, cfg.Tun, cfg.Runner.GID = system.MacOS{GID: groupID}, true, groupID
+		cfg.DNSAddr = "127.0.0.1:53"
 	}
 	syscall.Umask(0o077)
 	if err := os.MkdirAll(*dir, 0o755); err != nil {
@@ -194,13 +234,14 @@ func daemon(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	e.Resume()
-	go updateSubscriptions(ctx, e)
+	go updates(ctx, e)
 	err = ipc.Serve(ctx, l, e)
 	e.Shutdown()
 	return err
 }
 
-func updateSubscriptions(ctx context.Context, e *engine.Engine) {
+// updates обновляет подписки и списки сайтов по расписанию.
+func updates(ctx context.Context, e *engine.Engine) {
 	t := time.NewTicker(10 * time.Minute)
 	defer t.Stop()
 	for {
@@ -212,5 +253,6 @@ func updateSubscriptions(ctx context.Context, e *engine.Engine) {
 		if s := e.Snapshot(); s.Settings.SubHours > 0 && s.Phase == engine.On {
 			_ = e.UpdateSubscriptions(ctx, time.Duration(s.Settings.SubHours)*time.Hour)
 		}
+		e.AutoGeoUpdate(ctx)
 	}
 }

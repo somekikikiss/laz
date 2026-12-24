@@ -2,6 +2,7 @@ package system
 
 import (
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -18,7 +19,7 @@ func TestParseDefaultRoute(t *testing.T) {
 
 func TestParseOtherVPN(t *testing.T) {
 	happ := "default 192.168.1.1 UGScg en0\n1 172.18.0.1 UGSc utun9\n128.0/1 172.18.0.1 UGSc utun9\n"
-	work := "default 192.168.1.1 UGScg en0\n10.143/16 10.143.64.1 UGSc utun4\n5.1.2.3/32 10.143.64.1 UGSc utun4\n"
+	work := "default 192.168.1.1 UGScg en0\n10.20/16 10.20.0.1 UGSc utun4\n5.1.2.3/32 10.20.0.1 UGSc utun4\n"
 	if got := parseOtherVPN(happ+work, "utun77"); got != "utun9" {
 		t.Fatal(got)
 	}
@@ -44,5 +45,31 @@ func TestKillSwitchRulesSyntax(t *testing.T) {
 	}
 	if err != nil {
 		t.Fatalf("%v: %s", err, out)
+	}
+}
+
+func TestParseDNS(t *testing.T) {
+	servers, search := parseDNS("<dictionary> {\n  SearchDomains : <array> {\n    0 : openvpn\n  }\n  ServerAddresses : <array> {\n    0 : 10.0.0.1\n    1 : 127.0.0.1\n    2 : fe80::1%en0\n  }\n  __ORDER__ : 0\n}\n")
+	if len(search) != 1 || search[0] != "openvpn" || len(servers) != 2 || servers[1] != "fe80::1%en0" {
+		t.Fatal(servers, search)
+	}
+}
+
+// Счётчики читаются из структуры ядра по смещениям, поэтому сверяем их с netstat.
+func TestTraffic(t *testing.T) {
+	down, up, err := MacOS{}.Traffic("lo0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("/usr/sbin/netstat", "-bI", "lo0").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := strings.Fields(strings.Split(string(out), "\n")[1])
+	in, _ := strconv.ParseUint(f[5], 10, 64)
+	sent, _ := strconv.ParseUint(f[8], 10, 64)
+	near := func(a uint32, b uint64) bool { return uint32(b)-a < 64<<20 } // netstat запущен чуть позже
+	if !near(down, in) || !near(up, sent) {
+		t.Fatalf("у нас %d/%d, в netstat %d/%d", down, up, in, sent)
 	}
 }

@@ -79,31 +79,29 @@ func Main(o Options) ([]byte, error) {
 }
 
 func rules(o Options) []obj {
-	out := []obj{{"inboundTag": []string{"probe", "dns"}, "outboundTag": "proxy"}}
-	add := func(key string, action model.Action, values ...string) {
-		out = append(out, obj{key: values, "outboundTag": string(action)})
-	}
-	for _, r := range o.Rules {
-		if !r.Enabled || (o.Settings.Global && r.Action == model.Direct) {
-			continue
+	return append([]obj{{"inboundTag": []string{"probe", "dns"}, "outboundTag": "proxy"}}, render(Routes(o.Rules, o.Settings))...)
+}
+
+func render(routes []Route) []obj {
+	out := make([]obj, 0, len(routes))
+	for _, r := range routes {
+		rule := obj{"outboundTag": string(r.Action)}
+		if len(r.Domains) > 0 {
+			rule["domain"] = r.Domains
 		}
-		if r.IsIP() {
-			add("ip", r.Action, r.Value)
-		} else {
-			add("domain", r.Action, r.Value)
+		if len(r.IPs) > 0 {
+			rule["ip"] = r.IPs
 		}
-	}
-	// Незашифрованный DNS к внешним серверам всегда уводим в туннель.
-	out = append(out, obj{"port": "53", "network": "tcp,udp", "outboundTag": "proxy"})
-	add("ip", model.Direct, "geoip:private")
-	if o.Settings.RuDirect && !o.Settings.Global {
-		add("domain", model.Direct, "geosite:category-ru", "domain:ru", "domain:su", "domain:xn--p1ai")
-		add("ip", model.Direct, "geoip:ru")
+		if r.Port != "" {
+			rule["port"], rule["network"] = r.Port, "tcp,udp"
+		}
+		out = append(out, rule)
 	}
 	return out
 }
 
-// RulesCheck собирает минимальный конфиг, чтобы Xray проверил правила. Выключенные тоже проверяются.
+// RulesCheck собирает минимальный конфиг, чтобы Xray проверил правила вместе со списками.
+// Выключенные правила тоже проверяются.
 func RulesCheck(list []model.Rule) ([]byte, error) {
 	all := make([]model.Rule, len(list))
 	for i, r := range list {
@@ -113,7 +111,7 @@ func RulesCheck(list []model.Rule) ([]byte, error) {
 	return json.Marshal(obj{
 		"log":       obj{"loglevel": "error", "access": "none"},
 		"outbounds": []obj{{"tag": "proxy", "protocol": "freedom"}, {"tag": "direct", "protocol": "freedom"}, {"tag": "block", "protocol": "blackhole"}},
-		"routing":   obj{"rules": rules(Options{Rules: all})},
+		"routing":   obj{"rules": rules(Options{Rules: all, Settings: model.Settings{RuDirect: true}})},
 	})
 }
 

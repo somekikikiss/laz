@@ -26,6 +26,11 @@ type System interface {
 	DeleteBypass(host, gateway string)
 	KillSwitchOn(token string, bypass []string) (string, error)
 	KillSwitchOff(token string) error
+	SetDNS(ip string) (stop func(), err error)
+	Lookup(ctx context.Context, name string)
+	DNS() (servers, search []string)
+	RouteIface(ip string) string
+	Traffic(iface string) (down, up uint32, err error)
 }
 
 type Phase string
@@ -46,6 +51,11 @@ type Config struct {
 	ProbeURLs []string
 	Tick      time.Duration
 	Health    time.Duration
+	DNSAddr   string   // где слушает защита DNS; пусто — недоступна
+	DoH       []string // DNS-серверы, к которым ходим через туннель
+	GeoDir    string   // папка для скачанных списков
+	GeoURL    string
+	Version   string
 }
 
 type Engine struct {
@@ -62,6 +72,14 @@ type Engine struct {
 	cancel  context.CancelFunc
 	stopped chan struct{}
 	logs    []string
+
+	tunnel   *tunnel
+	traffic  Traffic
+	protect  *protection // меняет только run
+	dnsOn    bool
+	dnsError string
+	geoBusy  bool
+	geoTried time.Time
 
 	opMu    sync.Mutex    // по одному включению/выключению за раз
 	restart chan struct{} // настройки изменились, пересобрать конфиг
@@ -161,6 +179,11 @@ func (e *Engine) Connect(id string) error {
 		}
 	}
 	e.halt()
+	if !running {
+		e.mu.Lock()
+		e.traffic = Traffic{}
+		e.mu.Unlock()
+	}
 
 	if err := e.applyKillSwitch(true); err != nil {
 		return fmt.Errorf("kill switch не включился: %w", err)
@@ -262,6 +285,10 @@ func sleep(ctx context.Context, d time.Duration) bool {
 
 func (e *Engine) run(ctx context.Context, stopped chan struct{}, manual bool) {
 	defer close(stopped)
+	defer e.stopDNS()
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	wg.Go(func() { e.countTraffic(ctx) })
 	backoff := time.Second
 	choose := !manual
 	for ctx.Err() == nil {
@@ -346,7 +373,7 @@ func (e *Engine) session(ctx context.Context, n system.Network) error {
 	if err != nil {
 		return err
 	}
-	proc, err := e.cfg.Runner.Start(conf, probe)
+	proc, err := e.runner().Start(conf, probe)
 	if err != nil {
 		return err
 	}
@@ -356,8 +383,11 @@ func (e *Engine) session(ctx context.Context, n system.Network) error {
 		e.setDelay(server.ID, -1)
 		return errors.New("Сервер не отвечает")
 	}
+	e.setTunnel(&tunnel{name: opts.TunName, client: probe.Client()})
+	defer e.setTunnel(nil)
 	e.setPhase(On, "")
 	e.logf("VPN подключён")
+	e.syncDNS(ctx, rules, settings)
 
 	tick := time.NewTicker(e.cfg.Tick)
 	defer tick.Stop()
@@ -487,7 +517,7 @@ func (e *Engine) ping(ctx context.Context, n system.Network) error {
 		if err != nil {
 			return err
 		}
-		proc, err := e.cfg.Runner.Start(conf, probe)
+		proc, err := e.runner().Start(conf, probe)
 		if err != nil {
 			return err
 		}
@@ -587,6 +617,13 @@ type Snapshot struct {
 	Subscriptions []SubView      `json:"subscriptions"`
 	Rules         []model.Rule   `json:"rules"`
 	Settings      model.Settings `json:"settings"`
+	Version       string         `json:"version"`
+	Traffic       Traffic        `json:"traffic"`
+	DNSOn         bool           `json:"dns_on"`
+	DNSError      string         `json:"dns_error"`
+	GeoCheckedAt  int64          `json:"geo_checked_at"` // 0 — списки из сборки
+	GeoError      string         `json:"geo_error"`
+	GeoBusy       bool           `json:"geo_busy"`
 }
 
 func (e *Engine) Snapshot() Snapshot {
@@ -596,6 +633,11 @@ func (e *Engine) Snapshot() Snapshot {
 		Phase: e.phase, Message: e.message, SelectedID: e.state.SelectedID, CurrentID: e.current,
 		KillSwitchOn: e.ks, Servers: []ServerView{}, Subscriptions: []SubView{},
 		Rules: append([]model.Rule{}, e.state.Rules...), Settings: e.state.Settings,
+		Version: e.cfg.Version, Traffic: e.traffic, DNSOn: e.dnsOn, DNSError: e.dnsError,
+		GeoError: e.state.GeoError, GeoBusy: e.geoBusy,
+	}
+	if !e.state.GeoCheckedAt.IsZero() {
+		s.GeoCheckedAt = e.state.GeoCheckedAt.Unix()
 	}
 	s.Settings.BypassHosts = append([]string{}, s.Settings.BypassHosts...)
 	if e.phase == On {

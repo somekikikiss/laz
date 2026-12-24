@@ -10,6 +10,8 @@ rm -f /Library/LaunchDaemons/local.laz.daemon.plist /var/run/laz.sock
 rm -f "/Library/Application Support/Laz/bin/laz" "/Library/Application Support/Laz/bin/xray"
 rm -f "/Library/Application Support/Laz/bin/geoip.dat" "/Library/Application Support/Laz/bin/geosite.dat"
 rmdir "/Library/Application Support/Laz/bin" 2>/dev/null
+rm -f "/Library/Application Support/Laz/geo/geoip.dat" "/Library/Application Support/Laz/geo/geosite.dat"
+rmdir "/Library/Application Support/Laz/geo" 2>/dev/null
 if [ "${1:-}" = --purge ]; then
   rm -f "/Library/Application Support/Laz/state.json"
   rmdir "/Library/Application Support/Laz" 2>/dev/null

@@ -31,6 +31,10 @@ type fakeSystem struct {
 	err   error
 	other string
 	calls []string
+
+	route  string // интерфейс для любого адреса
+	bytes  uint32
+	lookup func(name string)
 }
 
 func (f *fakeSystem) add(s string) { f.mu.Lock(); f.calls = append(f.calls, s); f.mu.Unlock() }
@@ -49,6 +53,23 @@ func (f *fakeSystem) FreeTun() string                  { return "" } // TUN тр
 func (f *fakeSystem) AddBypass(h, g string) error      { f.add("bypass+" + h); return nil }
 func (f *fakeSystem) DeleteBypass(h, g string)         { f.add("bypass-" + h) }
 func (f *fakeSystem) KillSwitchOff(token string) error { f.add("ks-off"); return nil }
+func (f *fakeSystem) SetDNS(ip string) (func(), error) {
+	f.add("dns+" + ip)
+	return func() { f.add("dns-") }, nil
+}
+func (f *fakeSystem) Lookup(_ context.Context, name string) {
+	if f.lookup != nil {
+		f.lookup(name)
+	}
+}
+func (f *fakeSystem) DNS() ([]string, []string) { return nil, []string{"corp"} }
+func (f *fakeSystem) RouteIface(string) string  { f.mu.Lock(); defer f.mu.Unlock(); return f.route }
+func (f *fakeSystem) Traffic(string) (uint32, uint32, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.bytes += 1000
+	return f.bytes, f.bytes / 2, nil
+}
 func (f *fakeSystem) KillSwitchOn(string, []string) (string, error) {
 	f.add("ks-on")
 	return "1", nil

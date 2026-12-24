@@ -18,11 +18,19 @@ import (
 	"time"
 )
 
-// Runner запускает Xray из папки Dir, где рядом лежат geoip.dat и geosite.dat.
+// Runner запускает Xray из папки Dir.
 type Runner struct {
-	Dir string
-	GID int // отдельная группа, по ней kill switch узнаёт трафик Xray; 0 — не менять
-	Log func(string)
+	Dir    string
+	Assets string // папка с geoip.dat и geosite.dat; пусто — Dir
+	GID    int    // отдельная группа, по ней kill switch узнаёт трафик Xray; 0 — не менять
+	Log    func(string)
+}
+
+func (r Runner) assets() string {
+	if r.Assets != "" {
+		return r.Assets
+	}
+	return r.Dir
 }
 
 type Process struct {
@@ -34,7 +42,7 @@ type Process struct {
 // Start передаёт конфиг через stdin: ключи не попадают ни на диск, ни в список процессов.
 func (r Runner) Start(config []byte, probe Probe) (*Process, error) {
 	cmd := exec.Command(filepath.Join(r.Dir, "xray"), "run", "-c", "stdin:")
-	cmd.Env = []string{"XRAY_LOCATION_ASSET=" + r.Dir, "PATH=/usr/bin:/bin:/usr/sbin:/sbin"}
+	cmd.Env = []string{"XRAY_LOCATION_ASSET=" + r.assets(), "PATH=/usr/bin:/bin:/usr/sbin:/sbin"}
 	cmd.Dir = r.Dir
 	cmd.Stdin = bytes.NewReader(config)
 	if r.GID != 0 {
@@ -89,7 +97,7 @@ func (r Runner) Test(config []byte) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, filepath.Join(r.Dir, "xray"), "run", "-test", "-c", "stdin:")
-	cmd.Env = []string{"XRAY_LOCATION_ASSET=" + r.Dir}
+	cmd.Env = []string{"XRAY_LOCATION_ASSET=" + r.assets()}
 	cmd.Stdin = bytes.NewReader(config)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -131,17 +139,30 @@ func NewProbe() (Probe, error) {
 	return Probe{Port: l.Addr().(*net.TCPAddr).Port, Password: hex.EncodeToString(b)}, nil
 }
 
+func (p Probe) transport(user string) *http.Transport {
+	return &http.Transport{
+		Proxy: http.ProxyURL(&url.URL{
+			Scheme: "socks5h", User: url.UserPassword(user, p.Password), Host: fmt.Sprintf("127.0.0.1:%d", p.Port),
+		}),
+		TLSHandshakeTimeout: 8 * time.Second,
+	}
+}
+
+// Client возвращает HTTP-клиент, который ходит только через VPN-сервер.
+func (p Probe) Client() *http.Client {
+	tr := p.transport(probeUser)
+	tr.ForceAttemptHTTP2 = true
+	tr.IdleConnTimeout = 90 * time.Second
+	return &http.Client{Transport: tr}
+}
+
 // Delay делает один HTTPS-запрос через сервер user и возвращает его длительность.
 func (p Probe) Delay(ctx context.Context, user, target string) (time.Duration, error) {
 	if user == "" {
 		user = probeUser
 	}
-	tr := &http.Transport{
-		Proxy: http.ProxyURL(&url.URL{
-			Scheme: "socks5h", User: url.UserPassword(user, p.Password), Host: fmt.Sprintf("127.0.0.1:%d", p.Port),
-		}),
-		DisableKeepAlives: true,
-	}
+	tr := p.transport(user)
+	tr.DisableKeepAlives = true
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return 0, err

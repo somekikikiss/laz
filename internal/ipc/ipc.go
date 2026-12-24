@@ -29,6 +29,8 @@ type Response struct {
 	Info   string           `json:"info,omitempty"`
 	Status *engine.Snapshot `json:"status,omitempty"`
 	Logs   []string         `json:"logs,omitempty"`
+
+	Check *engine.CheckResult `json:"check,omitempty"`
 }
 
 // Listen создаёт сокет, доступный только владельцу uid: другие пользователи Мака им не управляют.
@@ -76,6 +78,7 @@ func Serve(ctx context.Context, l net.Listener, e *engine.Engine) error {
 }
 
 func handle(ctx context.Context, e *engine.Engine, r Request) (resp Response) {
+	life := ctx // обновление списков переживает сам запрос
 	ctx, cancel := context.WithTimeout(ctx, 110*time.Second)
 	defer cancel()
 	var err error
@@ -107,6 +110,13 @@ func handle(ctx context.Context, e *engine.Engine, r Request) (resp Response) {
 		} else {
 			err = e.SetSettings(*r.Settings)
 		}
+	case "check":
+		var c engine.CheckResult
+		if c, err = e.Check(ctx, r.Text); err == nil {
+			resp.Check = &c
+		}
+	case "geo-update":
+		err = e.StartGeoUpdate(life)
 	case "logs":
 		resp.Logs = e.Logs()
 	default:
