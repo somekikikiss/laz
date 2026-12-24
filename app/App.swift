@@ -111,6 +111,8 @@ struct RootView: View {
             Group {
                 if !store.loaded {
                     ProgressView()
+                } else if store.updating {
+                    ProgressView("Обновляю службу. VPN вернётся через несколько секунд").controlSize(.large)
                 } else if !store.online || store.outdated {
                     InstallView()
                 } else {
@@ -145,7 +147,7 @@ struct InstallView: View {
             }
         } description: {
             Text(store.outdated
-                ? "Приложение новее службы. Серверы и правила сохранятся, VPN прервётся на несколько секунд. macOS спросит пароль администратора."
+                ? "Сама она обновиться не смогла. Серверы и правила сохранятся, VPN прервётся на несколько секунд. macOS спросит пароль администратора."
                 : "Она создаёт туннель и управляет маршрутами. macOS один раз спросит пароль администратора.")
         } actions: {
             Button(store.outdated ? "Обновить службу" : "Установить службу") { store.install() }.buttonStyle(.borderedProminent).disabled(store.busy)

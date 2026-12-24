@@ -4,9 +4,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 scripts/fetch-xray.sh
 version=$(cat VERSION)
+# Закрытый ключ остаётся на этом Маке. Потеряете его — следующее обновление службы попросит пароль.
+sign_key=${LAZ_SIGN_KEY:-$HOME/.config/laz/signing.key}
+go build -o build/lazsign ./cmd/lazsign
+public_key=$(build/lazsign pub "$sign_key")
 app=build/Laz.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/bin"
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$version" -o "$app/Contents/Resources/bin/laz" ./cmd/laz &
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$version -X main.updateKey=$public_key" -o "$app/Contents/Resources/bin/laz" ./cmd/laz &
 go_pid=$!
 swiftc -parse-as-library -O -target arm64-apple-macos14 app/*.swift -o "$app/Contents/MacOS/Laz"
 swiftc -parse-as-library -target arm64-apple-macos14 app/Theme.swift scripts/icon.swift -o build/icon
@@ -31,5 +35,6 @@ cat > "$app/Contents/Info.plist" <<P
 </dict></plist>
 P
 codesign --force --sign - "$app/Contents/Resources/bin/laz"
+build/lazsign sign "$sign_key" "$app/Contents/Resources/bin" "$version"
 codesign --force --sign - "$app"
 echo "Готово: $app"

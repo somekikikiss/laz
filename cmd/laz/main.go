@@ -17,6 +17,7 @@ import (
 	"laz/internal/ipc"
 	"laz/internal/model"
 	"laz/internal/system"
+	"laz/internal/update"
 	"laz/internal/xray"
 )
 
@@ -26,7 +27,11 @@ const (
 	groupID       = 4499 // группа Xray и демона, по ней их пропускает kill switch
 )
 
-var version = "dev" // подставляет scripts/build.sh
+// Подставляет scripts/build.sh.
+var (
+	version   = "dev"
+	updateKey string // открытый ключ, которым проверяются обновления службы
+)
 
 const usage = `laz — управление VPN
 
@@ -43,6 +48,7 @@ const usage = `laz — управление VPN
   laz dns on|off          защита DNS
   laz geo-update          обновить списки российских сайтов
   laz version             версия
+  laz update ПАПКА        обновить службу подписанной сборкой
   laz logs                журнал
 `
 
@@ -81,6 +87,12 @@ func run(args []string) error {
 	case "status", "ping", "sub-update", "geo-update", "logs":
 	case "check":
 		req.Text = arg(1)
+	case "update":
+		dir, err := filepath.Abs(arg(1))
+		if err != nil {
+			return err
+		}
+		req.Text = dir
 	case "up":
 		req.Cmd, req.ID = "connect", arg(1)
 	case "down":
@@ -138,6 +150,10 @@ func run(args []string) error {
 	if c := resp.Check; c != nil {
 		names := map[string]string{"proxy": "через VPN", "direct": "напрямую", "block": "заблокирован", "other": "через другой VPN"}
 		fmt.Printf("%s: %s — %s\n", c.Host, names[c.Route], c.Reason)
+		return nil
+	}
+	if resp.Status == nil {
+		fmt.Println("Готово, служба перезапускается")
 		return nil
 	}
 	printStatus(resp.Status)
@@ -235,7 +251,15 @@ func daemon(args []string) error {
 	defer stop()
 	e.Resume()
 	go updates(ctx, e)
-	err = ipc.Serve(ctx, l, e)
+	up := &update.Updater{Dir: *bin, Version: version, Key: updateKey}
+	err = ipc.Serve(ctx, l, e, func(dir string) error {
+		if err := up.Install(dir); err != nil {
+			return err
+		}
+		// Даём ответу уйти и завершаемся: launchd запустит новую версию, а она вернёт VPN.
+		time.AfterFunc(300*time.Millisecond, stop)
+		return nil
+	})
 	e.Shutdown()
 	return err
 }

@@ -1,0 +1,214 @@
+// Package update обновляет службу без пароля администратора. Служба работает от root, поэтому
+// принимает только файлы с верной подписью сборки и только более новой версии.
+package update
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+const (
+	manifestName  = "manifest.json"
+	signatureName = "manifest.sig"
+	signContext   = "laz-update-v1\n" // подпись нельзя выдать за подпись чего-то другого
+)
+
+// Files — всё, из чего состоит служба. laz последний: он заменяется, когда остальное уже на месте.
+var Files = []string{"xray", "geoip.dat", "geosite.dat", "laz"}
+
+type Manifest struct {
+	Version string            `json:"version"`
+	SHA256  map[string]string `json:"sha256"`
+}
+
+// Sign подписывает файлы сборки в папке dir.
+func Sign(key ed25519.PrivateKey, dir, version string) error {
+	m := Manifest{Version: version, SHA256: map[string]string{}}
+	for _, name := range Files {
+		f, err := os.Open(filepath.Join(dir, name))
+		if err != nil {
+			return err
+		}
+		h := sha256.New()
+		_, err = io.Copy(h, f)
+		_ = f.Close()
+		if err != nil {
+			return err
+		}
+		m.SHA256[name] = hex.EncodeToString(h.Sum(nil))
+	}
+	b, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, manifestName), b, 0o644); err != nil {
+		return err
+	}
+	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(key, append([]byte(signContext), b...)))
+	return os.WriteFile(filepath.Join(dir, signatureName), []byte(sig), 0o644)
+}
+
+type Updater struct {
+	Dir     string // папка службы, писать в неё может только root
+	Version string // версия работающей службы
+	Key     string // открытый ключ сборки, base64
+	mu      sync.Mutex
+}
+
+// Install проверяет сборку в папке src и ставит её. После успеха службу нужно перезапустить.
+func (u *Updater) Install(src string) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	key, err := base64.StdEncoding.DecodeString(u.Key)
+	if err != nil || len(key) != ed25519.PublicKeySize {
+		return errors.New("служба собрана без ключа, обновить её можно только с паролем")
+	}
+	b, err := readSmall(filepath.Join(src, manifestName))
+	if err != nil {
+		return err
+	}
+	s, err := readSmall(filepath.Join(src, signatureName))
+	if err != nil {
+		return err
+	}
+	sig, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(s)))
+	if err != nil || !ed25519.Verify(key, append([]byte(signContext), b...), sig) {
+		return errors.New("подпись обновления не подходит")
+	}
+	var m Manifest
+	if err := json.Unmarshal(b, &m); err != nil {
+		return errors.New("описание обновления повреждено")
+	}
+	// Иначе старой подписанной сборкой можно было бы вернуть уже исправленную ошибку.
+	if newer, err := Newer(m.Version, u.Version); err != nil {
+		return err
+	} else if !newer {
+		return fmt.Errorf("версия %s не новее установленной %s", m.Version, u.Version)
+	}
+	defer func() {
+		for _, name := range Files {
+			_ = os.Remove(u.temp(name))
+		}
+	}()
+	// Сначала копируем к себе и сверяем именно копию: исходный файл пользователь мог подменить после проверки.
+	for _, name := range Files {
+		sum, err := copyFile(filepath.Join(src, name), u.temp(name), name == "laz" || name == "xray")
+		if err != nil {
+			return err
+		}
+		if want := m.SHA256[name]; want == "" || sum != want {
+			return fmt.Errorf("файл %s не совпадает с подписанным", name)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, u.temp("laz"), "version").Output()
+	if err != nil || strings.TrimSpace(string(out)) != m.Version {
+		return errors.New("новая служба не запускается, оставлена прежняя")
+	}
+	for _, name := range Files {
+		if err := os.Rename(u.temp(name), filepath.Join(u.Dir, name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (u *Updater) temp(name string) string { return filepath.Join(u.Dir, ".new-"+name) }
+
+// open не зависнет на канале и не примет устройство вместо файла.
+func open(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, fmt.Errorf("в сборке нет файла %s", filepath.Base(path))
+	}
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, fmt.Errorf("%s — не обычный файл", filepath.Base(path))
+	}
+	return f, nil
+}
+
+func readSmall(path string) ([]byte, error) {
+	f, err := open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, 64<<10))
+}
+
+func copyFile(src, dst string, executable bool) (sum string, err error) {
+	in, err := open(src)
+	if err != nil {
+		return "", err
+	}
+	defer in.Close()
+	_ = os.Remove(dst) // мог остаться после прерванного обновления
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	_, err = io.Copy(io.MultiWriter(out, h), io.LimitReader(in, 256<<20))
+	mode := os.FileMode(0o644)
+	if executable {
+		mode = 0o755
+	}
+	if err == nil {
+		err = out.Chmod(mode)
+	}
+	if err == nil {
+		err = out.Sync()
+	}
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	return hex.EncodeToString(h.Sum(nil)), err
+}
+
+// Newer сравнивает версии вида 1.2.3.
+func Newer(a, b string) (bool, error) {
+	x, err := parse(a)
+	if err != nil {
+		return false, err
+	}
+	y, err := parse(b)
+	if err != nil {
+		return false, err
+	}
+	for i := range x {
+		if x[i] != y[i] {
+			return x[i] > y[i], nil
+		}
+	}
+	return false, nil
+}
+
+func parse(v string) (out [3]uint64, err error) {
+	parts := strings.Split(v, ".")
+	if len(parts) != 3 {
+		return out, fmt.Errorf("непонятная версия %q", v)
+	}
+	for i, p := range parts {
+		if out[i], err = strconv.ParseUint(p, 10, 32); err != nil {
+			return out, fmt.Errorf("непонятная версия %q", v)
+		}
+	}
+	return out, nil
+}

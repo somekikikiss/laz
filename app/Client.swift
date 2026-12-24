@@ -127,6 +127,8 @@ final class Store: ObservableObject {
     @Published var logs: [String] = []
     @Published var notice: String?
     @Published var outdated = false // служба осталась от другой версии приложения
+    @Published var updating = false
+    @Published var updateFailed = false // служба не смогла обновиться сама, нужен пароль
     @Published var site: SiteCheck?
     @Published var checking = false
 
@@ -158,6 +160,7 @@ final class Store: ObservableObject {
             if online { online = false }
         }
         if !loaded { loaded = true }
+        updateServiceIfNeeded()
     }
 
     func send(_ request: Request) {
@@ -174,6 +177,27 @@ final class Store: ObservableObject {
                 notice = e.localizedDescription
                 await refresh()
             }
+        }
+    }
+
+    /// Просит службу обновиться до версии приложения. Пароль не нужен: она сама проверяет подпись сборки.
+    private func updateServiceIfNeeded() {
+        guard outdated, !updating, !updateFailed, !busy, let dir = Bundle.main.resourcePath else { return }
+        updating = true
+        Task {
+            let request = Request(cmd: "update", text: dir + "/bin")
+            var ok = await Task.detached { (try? callDaemon(request)) != nil }.value
+            if ok {
+                // Служба перезапускается; launchd может выждать до десяти секунд.
+                ok = false
+                for _ in 0..<30 where !ok {
+                    try? await Task.sleep(for: .seconds(1))
+                    await refresh()
+                    ok = online && !outdated
+                }
+            }
+            updateFailed = !ok
+            updating = false
         }
     }
 
@@ -229,7 +253,8 @@ final class Store: ObservableObject {
                 return text.contains("-128") ? "Отменено" : text
             }.value
             busy = false
-            if let error { notice = error }
+            updateFailed = false
+            if let error { notice = error; updateFailed = true }
             await refresh()
         }
     }

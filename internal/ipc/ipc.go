@@ -52,7 +52,8 @@ func Listen(path string, uid int) (net.Listener, error) {
 	return l, nil
 }
 
-func Serve(ctx context.Context, l net.Listener, e *engine.Engine) error {
+// Serve отвечает на запросы. update ставит новую версию службы из указанной папки.
+func Serve(ctx context.Context, l net.Listener, e *engine.Engine, update func(dir string) error) error {
 	go func() { <-ctx.Done(); _ = l.Close() }()
 	for {
 		c, err := l.Accept()
@@ -69,6 +70,11 @@ func Serve(ctx context.Context, l net.Listener, e *engine.Engine) error {
 			var resp Response
 			if err := json.NewDecoder(io.LimitReader(c, 4<<20)).Decode(&req); err != nil {
 				resp.Error = "непонятный запрос"
+			} else if req.Cmd == "update" {
+				// Без снимка состояния: новое приложение может не понять его от старой службы.
+				if err := update(req.Text); err != nil {
+					resp.Error = err.Error()
+				}
 			} else {
 				resp = handle(ctx, e, req)
 			}
