@@ -193,7 +193,9 @@ func outbound(tag string, t Target, iface string) obj {
 	}
 	settings := obj{"address": t.IP, "port": v.Port, "id": v.UUID, "encryption": v.Encryption}
 	if v.Flow != "" {
-		settings["flow"] = v.Flow
+		// Без -udp443 Xray молча отбрасывает UDP на порт 443: HTTP/3 и DNS в Android ждут впустую до полуминуты.
+		// На сервер уходит обычное имя режима, там ничего менять не нужно.
+		settings["flow"] = strings.TrimSuffix(v.Flow, "-udp443") + "-udp443"
 	}
 	return obj{
 		"tag": tag, "protocol": "vless",

@@ -28,7 +28,7 @@ void main() {
 
     if (!await wait('on')) fail('не подключился: ${(await b.call({'cmd': 'logs'}))['logs']}');
     debugPrint('LAZ-READY');
-    await Future<void>.delayed(const Duration(seconds: 240)); // в это время скрипт проверяет сеть снаружи
+    await Future<void>.delayed(const Duration(seconds: 100)); // в это время скрипт проверяет сеть снаружи
     final logs = (await b.call({'cmd': 'logs'}))['logs'] as List;
     debugPrint('Журнал:\n${logs.join('\n')}\nконец журнала');
     expect((await ok({'cmd': 'status'}))['phase'], 'on');
