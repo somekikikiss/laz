@@ -20,6 +20,7 @@ link=$(printf 'vless://%s@10.0.2.2:8443?type=tcp&security=reality&sni=www.cloudf
 (cd gui && flutter build apk --debug --target-platform android-x64 --target integration_test/vpn_test.dart --dart-define=LAZ_LINK="$link" | tail -5)
 date +"%T приложение собрано"
 echo no | avdmanager create avd -n laz -k "$image" -f >/dev/null
+sed -i "/^disk.dataPartition.size/d" "$ANDROID_AVD_HOME/laz.avd/config.ini"; echo "disk.dataPartition.size=2G" >> "$ANDROID_AVD_HOME/laz.avd/config.ini"
 emulator -avd laz -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim >build/emulator.log 2>&1 &
 $x run -c build/srv.json > build/srv.log 2>&1 &
 srv=$!

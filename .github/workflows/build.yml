@@ -38,6 +38,8 @@ jobs:
       - if: matrix.kind == 'android-test'
         run: |
           sudo chmod 666 /dev/kvm
+          sudo rm -rf /usr/share/dotnet /usr/local/.ghcup # на диске сервера сборки не хватает места для эмулятора
+          df -h / | tail -1
           scripts/test-android.sh
       - if: matrix.kind == 'windows'
         run: iscc //Qp "//DVersion=$(cat VERSION)" packaging/windows/laz.iss || "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" //Qp "//DVersion=$(cat VERSION)" packaging/windows/laz.iss
