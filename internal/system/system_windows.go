@@ -176,7 +176,7 @@ func session() (*wf.Session, error) {
 }
 
 // KillSwitchOn сначала добавляет новые правила и только потом убирает прежние: окна без защиты нет.
-func (w Windows) KillSwitchOn(_ string, bypass []string) (string, error) {
+func (w Windows) KillSwitchOn(_ string, bypass, dns []string) (string, error) {
 	s, err := session()
 	if err != nil {
 		return "", err
@@ -193,7 +193,7 @@ func (w Windows) KillSwitchOn(_ string, bypass []string) (string, error) {
 	if err := s.AddSublayer(&wf.Sublayer{ID: ksSublayer, Name: "Laz kill switch", Provider: ksProvider, Weight: 0xffff}); !exists(err) {
 		return "", err
 	}
-	rules, err := w.rules(bypass)
+	rules, err := w.rules(bypass, dns)
 	if err != nil {
 		return "", err
 	}
@@ -245,7 +245,7 @@ func ownRules(s *wf.Session) (ids []wf.RuleID, err error) {
 	return ids, nil
 }
 
-func (w Windows) rules(bypass []string) ([]*wf.Rule, error) {
+func (w Windows) rules(bypass, dns []string) ([]*wf.Rule, error) {
 	var out []*wf.Rule
 	var gerr error
 	add := func(name string, layer wf.LayerID, weight uint64, action wf.Action, m ...*wf.Match) {
@@ -282,6 +282,19 @@ func (w Windows) rules(bypass []string) ([]*wf.Rule, error) {
 			add(p, layer, allow, wf.ActionPermit, &wf.Match{Field: wf.FieldIPRemoteAddress, Op: wf.MatchTypeEqual, Value: netip.MustParsePrefix(p)})
 		}
 		add("block", layer, deny, wf.ActionBlock)
+	}
+	for _, ip := range dns {
+		a, err := netip.ParseAddr(ip)
+		if err != nil {
+			return nil, err
+		}
+		layer := wf.LayerALEAuthConnectV4
+		if a.Is6() {
+			layer = wf.LayerALEAuthConnectV6
+		}
+		add("dns "+ip, layer, allow, wf.ActionPermit,
+			&wf.Match{Field: wf.FieldIPRemoteAddress, Op: wf.MatchTypeEqual, Value: a},
+			&wf.Match{Field: wf.FieldIPRemotePort, Op: wf.MatchTypeEqual, Value: uint16(53)})
 	}
 	return out, gerr
 }

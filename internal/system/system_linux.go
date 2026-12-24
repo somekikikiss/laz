@@ -116,8 +116,8 @@ func (Linux) DeleteBypass(host string, n Network) {
 }
 
 // KillSwitchOn загружает таблицу nftables целиком, одной операцией. Чужие правила не меняются.
-func (l Linux) KillSwitchOn(_ string, bypass []string) (string, error) {
-	if _, err := run(KillSwitchRules(l.GID, bypass), "nft", "-f", "-"); err != nil {
+func (l Linux) KillSwitchOn(_ string, bypass, dns []string) (string, error) {
+	if _, err := run(KillSwitchRules(l.GID, bypass, dns), "nft", "-f", "-"); err != nil {
 		return "", err
 	}
 	return "nft", nil
@@ -131,7 +131,7 @@ func (Linux) KillSwitchOff(string) error {
 
 // KillSwitchRules запрещает всё, что не разрешено явно. Цепочка forward нужна для контейнеров
 // и виртуальных машин: их трафик не проходит через output.
-func KillSwitchRules(gid int, bypass []string) string {
+func KillSwitchRules(gid int, bypass, dns []string) string {
 	common := `		oifname "lo" accept
 		oifname "laz*" accept
 		oifname "tun*" accept
@@ -144,6 +144,14 @@ func KillSwitchRules(gid int, bypass []string) string {
 	if len(bypass) > 0 {
 		common += "		ip daddr { " + strings.Join(bypass, ", ") + " } accept\n"
 	}
+	names := ""
+	for _, ip := range dns {
+		family := "ip"
+		if strings.Contains(ip, ":") {
+			family = "ip6"
+		}
+		names += fmt.Sprintf("		%s daddr %s meta l4proto { tcp, udp } th dport 53 accept\n", family, ip)
+	}
 	return fmt.Sprintf(`add table inet laz
 delete table inet laz
 table inet laz {
@@ -151,12 +159,12 @@ table inet laz {
 		type filter hook output priority filter; policy drop;
 		meta skgid %d accept
 		udp sport 68 udp dport 67 accept
-%s	}
+%s%s	}
 	chain forward {
 		type filter hook forward priority filter; policy drop;
 %s	}
 }
-`, gid, common, common)
+`, gid, names, common, common)
 }
 
 func BootID() string {

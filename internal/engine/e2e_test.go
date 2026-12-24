@@ -32,6 +32,7 @@ type fakeSystem struct {
 	err   error
 	other string
 	calls []string
+	dns   []string // публичные DNS-серверы сети
 
 	ksErr   error       // чем ответит KillSwitchOn
 	dropped atomic.Bool // правила сбросила другая программа
@@ -67,9 +68,16 @@ func (f *fakeSystem) Lookup(_ context.Context, name string) {
 	}
 }
 func (f *fakeSystem) IsTunnel(iface string) bool { return strings.HasPrefix(iface, "utun") }
-func (f *fakeSystem) DNS() ([]string, []string)  { return []string{"127.0.0.2"}, []string{"corp"} }
-func (f *fakeSystem) RouteIface(string) string   { f.mu.Lock(); defer f.mu.Unlock(); return f.route }
-func (f *fakeSystem) KillSwitchOn(string, []string) (string, error) {
+func (f *fakeSystem) DNS() ([]string, []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string{"127.0.0.2", "192.168.1.1"}, f.dns...), []string{"corp"}
+}
+func (f *fakeSystem) RouteIface(string) string { f.mu.Lock(); defer f.mu.Unlock(); return f.route }
+func (f *fakeSystem) KillSwitchOn(_ string, _, dns []string) (string, error) {
+	if len(dns) > 0 {
+		f.add("ks-dns+" + strings.Join(dns, ","))
+	}
 	f.add("ks-on")
 	f.mu.Lock()
 	defer f.mu.Unlock()

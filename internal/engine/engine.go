@@ -25,7 +25,9 @@ type System interface {
 	FreeTun() string
 	AddBypass(host string, n system.Network) error
 	DeleteBypass(host string, n system.Network)
-	KillSwitchOn(token string, bypass []string) (string, error)
+	// dns — серверы сети с публичными адресами. Служба DNS в Windows и systemd-resolved обращаются
+	// к ним через сетевую карту, минуя туннель, поэтому без разрешения имена перестали бы находиться.
+	KillSwitchOn(token string, bypass, dns []string) (string, error)
 	KillSwitchOff(token string) error
 	KillSwitchActive() bool
 	SetDNS(tun, ip string) (stop func(), err error)
@@ -87,9 +89,11 @@ type Engine struct {
 	geoBusy  bool
 	geoTried time.Time
 
-	opMu    sync.Mutex    // по одному включению/выключению за раз
-	restart chan struct{} // настройки изменились, пересобрать конфиг
-	subMu   sync.Mutex
+	opMu       sync.Mutex    // по одному включению/выключению за раз
+	restart    chan struct{} // настройки изменились, пересобрать конфиг
+	netChanged chan struct{} // новая сессия: сеть могла смениться
+	ksDNS      []string      // DNS-серверы, разрешённые в правилах kill switch
+	subMu      sync.Mutex
 }
 
 func New(cfg Config) (*Engine, error) {
@@ -106,7 +110,7 @@ func New(cfg Config) (*Engine, error) {
 	if cfg.Guard == 0 {
 		cfg.Guard = 30 * time.Second
 	}
-	e := &Engine{cfg: cfg, state: st, phase: Off, delays: map[string]int{}, restart: make(chan struct{}, 1)}
+	e := &Engine{cfg: cfg, state: st, phase: Off, delays: map[string]int{}, restart: make(chan struct{}, 1), netChanged: make(chan struct{}, 1)}
 	e.cfg.Runner.Log = e.logf
 	return e, nil
 }
@@ -260,11 +264,11 @@ func (e *Engine) applyKillSwitch(vpnOn bool) error {
 	want := vpnOn && e.state.Settings.KillSwitch
 	token, hosts, was := e.state.PFToken, slices.Clone(e.state.Settings.BypassHosts), e.ks
 	e.mu.Unlock()
-	old, kept := token, false
+	old, kept, dns := token, false, e.publicDNS()
 	var err error
 	switch {
 	case want:
-		token, err = e.cfg.System.KillSwitchOn(token, hosts)
+		token, err = e.cfg.System.KillSwitchOn(token, hosts, dns)
 		if err != nil && was {
 			// Старые правила лучше, чем открытая сеть.
 			token = old
@@ -280,6 +284,9 @@ func (e *Engine) applyKillSwitch(vpnOn bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.ks = want && (err == nil || kept)
+	if err == nil {
+		e.ksDNS = dns
+	}
 	e.state.PFToken = token
 	if serr := e.saveLocked(); err == nil {
 		err = serr
@@ -287,17 +294,38 @@ func (e *Engine) applyKillSwitch(vpnOn bool) error {
 	return err
 }
 
-// guardKillSwitch возвращает правила, если их сбросила другая программа.
+// publicDNS возвращает DNS-серверы сети, которые не входят в локальную сеть: локальные разрешены и так.
+func (e *Engine) publicDNS() (out []string) {
+	servers, _ := e.cfg.System.DNS()
+	for _, s := range servers {
+		if a, err := netip.ParseAddr(s); err == nil && a.IsGlobalUnicast() && !a.IsPrivate() {
+			out = append(out, a.Unmap().WithZone("").String())
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// guardKillSwitch возвращает правила, если их сбросила другая программа, и обновляет их после смены сети.
 func (e *Engine) guardKillSwitch(ctx context.Context) {
-	for sleep(ctx, e.cfg.Guard) {
+	timer := time.NewTicker(e.cfg.Guard)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		case <-e.netChanged:
+		}
+		dns := e.publicDNS()
 		e.mu.Lock()
-		on := e.cfg.Tun && e.state.Settings.KillSwitch
+		on, same := e.cfg.Tun && e.state.Settings.KillSwitch, slices.Equal(dns, e.ksDNS)
 		e.mu.Unlock()
-		if !on || e.cfg.System.KillSwitchActive() || !e.opMu.TryLock() {
+		if !on || same && e.cfg.System.KillSwitchActive() || !e.opMu.TryLock() {
 			continue // opMu занят — kill switch и так сейчас меняют
 		}
 		if ctx.Err() == nil {
-			e.logf("kill switch сбросила другая программа, возвращаю")
+			e.logf("правила kill switch устарели или сброшены, ставлю заново")
 			if err := e.applyKillSwitch(true); err != nil {
 				e.logf("kill switch не включился: " + err.Error())
 			}
@@ -417,6 +445,10 @@ func (e *Engine) session(ctx context.Context, n system.Network) error {
 	conf, err := xray.Main(opts)
 	if err != nil {
 		return err
+	}
+	select {
+	case e.netChanged <- struct{}{}:
+	default:
 	}
 	runner := e.runner()
 	if e.cfg.TunFile != nil {

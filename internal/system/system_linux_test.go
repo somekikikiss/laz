@@ -26,7 +26,7 @@ func TestKillSwitchRulesAccepted(t *testing.T) {
 	if _, err := exec.LookPath("nft"); err != nil {
 		t.Skip("нет nft")
 	}
-	if out, err := run(KillSwitchRules(4499, []string{"192.0.2.1"}), "nft", "-c", "-f", "-"); err != nil {
+	if out, err := run(KillSwitchRules(4499, []string{"192.0.2.1"}, []string{"192.0.2.53", "2001:db8::53"}), "nft", "-c", "-f", "-"); err != nil {
 		if strings.Contains(out, "not permitted") {
 			t.Skip("нужны права root")
 		}

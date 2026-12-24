@@ -163,3 +163,22 @@ func TestLinkCannotReachFiles(t *testing.T) {
 		t.Fatal(err, string(conf))
 	}
 }
+
+// Без этого в Windows с публичным DNS на сетевой карте при включённом kill switch не открывались сайты.
+func TestKillSwitchFollowsNetworkDNS(t *testing.T) {
+	t.Parallel()
+	f := &fakeSystem{net: home, dns: []string{"9.9.9.9"}}
+	e := startSafe(t, f)
+	if err := e.Connect(""); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, e, "подключение", isOn)
+	if count(f, "ks-dns+9.9.9.9") == 0 {
+		t.Error("DNS-сервер сети не разрешён:", f.calls)
+	}
+	f.mu.Lock()
+	f.dns = []string{"1.1.1.1"}
+	f.net.Addr = "198.51.100.5"
+	f.mu.Unlock()
+	waitFor(t, e, "новый DNS после смены сети", func(Snapshot) bool { return count(f, "ks-dns+1.1.1.1") > 0 })
+}

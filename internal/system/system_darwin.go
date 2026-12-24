@@ -109,8 +109,8 @@ const anchor = "com.apple/laz" // системный pf.conf уже подклю
 
 var tokenRe = regexp.MustCompile(`Token : (\d+)`)
 
-// KillSwitchOn загружает правила и включает pf. token — значение от прошлого включения.
-func (m MacOS) KillSwitchOn(token string, bypass []string) (string, error) {
+// KillSwitchOn загружает правила и включает pf. Публичные DNS-серверы сети на Маке отдельно не разрешаются. token — значение от прошлого включения.
+func (m MacOS) KillSwitchOn(token string, bypass, _ []string) (string, error) {
 	main, err := run("", "/sbin/pfctl", "-sr")
 	if err != nil {
 		return token, err

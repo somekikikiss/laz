@@ -197,12 +197,12 @@ func printStatus(s *engine.Snapshot) {
 // devSystem — режим разработки: настоящая сеть, но без изменений в системе.
 type devSystem struct{ engine.System }
 
-func (devSystem) OtherVPN(string) string                        { return "" }
-func (devSystem) AddBypass(string, system.Network) error        { return nil }
-func (devSystem) DeleteBypass(string, system.Network)           {}
-func (devSystem) KillSwitchOn(string, []string) (string, error) { return "", nil }
-func (devSystem) KillSwitchOff(string) error                    { return nil }
-func (devSystem) SetDNS(string, string) (func(), error)         { return func() {}, nil }
+func (devSystem) OtherVPN(string) string                                  { return "" }
+func (devSystem) AddBypass(string, system.Network) error                  { return nil }
+func (devSystem) DeleteBypass(string, system.Network)                     {}
+func (devSystem) KillSwitchOn(string, []string, []string) (string, error) { return "", nil }
+func (devSystem) KillSwitchOff(string) error                              { return nil }
+func (devSystem) SetDNS(string, string) (func(), error)                   { return func() {}, nil }
 
 // daemon работает до отмены ctx. updated — служба остановилась, чтобы запустилась новая версия.
 func daemon(ctx context.Context, args []string) (updated bool, err error) {
