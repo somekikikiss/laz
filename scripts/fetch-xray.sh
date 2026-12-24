@@ -4,14 +4,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 target=${1:-macos-arm64}
-version=v26.7.28
+version=v26.12.22
 case $target in
-  macos-arm64)   asset=macos-arm64-v8a   sha=9b99a351febe31b7e0c7f22deeb1577a1da0b98aaa51aec7fd17832e68cf63d6 ;;
-  linux-amd64)   asset=linux-64          sha=8195d909f1109b8f3d99eefe401a3c451d7bf4af71f24d3815420f77e5dd2a40 ;;
-  linux-arm64)   asset=linux-arm64-v8a   sha=f5698bb218ada3b4022db26fafc39601c5f53b46b19eb76c9616325985807501 ;;
-  windows-amd64) asset=windows-64        sha=c7172078fca4711bcd92a4774dcd1822544579c58816197575c47533317fd8d1 ;;
-  android-arm64) asset=android-arm64-v8a sha=a442892c175fa648fc56866ec872aac441c5a6b8946a1b60f0258ae16a7fb402 ;;
-  android-amd64) asset=android-amd64     sha=5b05c41dc0ae5edb14c234dff6e440dd081d6f5a1105c9c9892debcc5e0f8066 ;;
+  macos-arm64)   asset=macos-arm64-v8a   sha=c3557df4142391c5d10e9f05ef35bd7ed5ea0bb6e6d847eeb03ec350db2f130d ;;
+  linux-amd64)   asset=linux-64          sha=70d9c5eaee8950b117c1a00ee118ae1e65d3bfd4217c7447a4b37b0cb9d7d34e ;;
+  linux-arm64)   asset=linux-arm64-v8a   sha=8285bb6947cd549abdee391ec022860bdf1230a410b4fc57bd2ecbedbe9c4bd6 ;;
+  windows-amd64) asset=windows-64        sha=911102b2e68f91e38c44a54081657c25c586a1f4119a809b68e24c2e382a369d ;;
+  android-arm64) asset=android-arm64-v8a sha=ba5dd0993cb79f43f061cdc786d1b01bd7476782696d787b4e43388daf129373 ;;
+  android-amd64) asset=android-amd64     sha=f64de50be70dbb916ffc1f780e1e69f633026be41939856c6e06039c8bc1d9c3 ;;
   *) echo "неизвестная платформа $target" >&2; exit 1 ;;
 esac
 dir=build/xray-$target

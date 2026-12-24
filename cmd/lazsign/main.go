@@ -2,6 +2,7 @@
 //
 //	lazsign pub КЛЮЧ                  открытый ключ; если файла ключа нет, создаёт его
 //	lazsign sign КЛЮЧ ПАПКА ВЕРСИЯ [СИСТЕМА]   подписать сборку
+//	lazsign check ОТКРЫТЫЙ_КЛЮЧ ПАПКА ВЕРСИЯ СИСТЕМА   сверить сборку с подписью
 package main
 
 import (
@@ -47,6 +48,8 @@ func run(args []string) error {
 			platform = args[4]
 		}
 		return update.Sign(key, args[2], args[3], platform)
+	case len(args) == 5 && args[0] == "check":
+		return update.Check(args[1], args[2], args[3], args[4])
 	}
 	return errors.New("нужно: lazsign pub КЛЮЧ или lazsign sign КЛЮЧ ПАПКА ВЕРСИЯ [windows/amd64]")
 }

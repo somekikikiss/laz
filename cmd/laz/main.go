@@ -233,7 +233,7 @@ func daemon(ctx context.Context, args []string) (updated bool, err error) {
 		if err != nil {
 			return false, err
 		}
-		cfg.System, cfg.Tun, cfg.TunRoutes, cfg.DNSAddr = sys, true, system.TunRoutes, system.DNSListen
+		cfg.System, cfg.Tun, cfg.TunRoutes, cfg.DNSAddr, cfg.DNSOnTun = sys, true, system.TunRoutes, system.DNSListen, system.DNSOnTun
 		cfg.Runner.GID = runnerGID
 	}
 	umask()

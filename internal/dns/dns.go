@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -62,6 +63,7 @@ func (p *Proxy) Start(addr string) (err error) {
 			}()
 		}
 	}()
+	conns := make(chan struct{}, 64) // программа не должна занять службу тысячей соединений
 	go func() {
 		for {
 			c, err := p.tcp.Accept()
@@ -72,8 +74,14 @@ func (p *Proxy) Start(addr string) (err error) {
 				time.Sleep(50 * time.Millisecond)
 				continue
 			}
+			select {
+			case conns <- struct{}{}:
+			default:
+				_ = c.Close()
+				continue
+			}
 			go func() {
-				defer c.Close()
+				defer func() { _ = c.Close(); <-conns }()
 				for {
 					_ = c.SetDeadline(time.Now().Add(15 * time.Second))
 					q, err := readTCP(c)
@@ -142,6 +150,9 @@ func (p *Proxy) system(ctx context.Context, q []byte, network string) ([]byte, e
 	return nil, err
 }
 
+// Ответ бывает до 64 КБ, поэтому буферы используем повторно.
+var buffers = sync.Pool{New: func() any { b := make([]byte, 65535); return &b }}
+
 // Exchange отправляет запрос обычному DNS-серверу.
 func Exchange(ctx context.Context, network, server string, q []byte) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
@@ -166,14 +177,16 @@ func Exchange(ctx context.Context, network, server string, q []byte) ([]byte, er
 	if _, err := c.Write(q); err != nil {
 		return nil, err
 	}
-	buf := make([]byte, 65535)
+	box := buffers.Get().(*[]byte)
+	defer buffers.Put(box)
+	buf := *box
 	for {
 		n, err := c.Read(buf)
 		if err != nil {
 			return nil, err
 		}
 		if n >= 12 && buf[0] == q[0] && buf[1] == q[1] { // чужой или запоздалый ответ пропускаем
-			return buf[:n], nil
+			return append([]byte(nil), buf[:n]...), nil
 		}
 	}
 }

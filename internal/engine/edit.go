@@ -24,6 +24,9 @@ func (e *Engine) AddLinks(text string) (added, skipped int, err error) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if len(e.state.Servers)+len(links) > 2000 {
+		return 0, skipped, errors.New("слишком много серверов")
+	}
 	for _, l := range links {
 		if slices.ContainsFunc(e.state.Servers, func(s model.Server) bool { return s.Link == l }) {
 			continue
@@ -71,7 +74,11 @@ func (e *Engine) AddSubscription(ctx context.Context, raw, name string) error {
 	}
 	e.mu.Lock()
 	dup := slices.ContainsFunc(e.state.Subscriptions, func(s model.Subscription) bool { return s.URL == raw })
+	tooMany := len(e.state.Subscriptions) >= 20
 	e.mu.Unlock()
+	if tooMany {
+		return errors.New("слишком много подписок")
+	}
 	if dup {
 		return errors.New("такая подписка уже есть")
 	}

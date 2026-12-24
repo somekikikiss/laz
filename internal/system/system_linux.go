@@ -189,3 +189,9 @@ func validServer(s string) bool {
 
 // IsTunnel узнаёт интерфейс VPN.
 func (Linux) IsTunnel(iface string) bool { return iface != "" && isTunnel(iface) }
+
+// KillSwitchActive проверяет, что правила на месте: перезагрузка nftables стирает и чужие таблицы.
+func (Linux) KillSwitchActive() bool {
+	_, err := run("", "nft", "list", "chain", "inet", "laz", "output")
+	return err == nil
+}

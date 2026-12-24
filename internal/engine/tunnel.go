@@ -98,7 +98,7 @@ type protection struct {
 // syncDNS включает или выключает защиту по настройкам. При ошибке остаётся обычный системный DNS.
 func (e *Engine) syncDNS(ctx context.Context, tun string, rules []model.Rule, s model.Settings) {
 	key := fmt.Sprint(tun, rules, s.RuDirect, s.Global)
-	if e.protect != nil && s.DNSProtect && e.protect.key == key {
+	if e.protect != nil && s.DNSProtect && e.protect.key == key && !e.cfg.DNSOnTun {
 		return
 	}
 	e.stopDNS()
@@ -138,7 +138,7 @@ func (e *Engine) startDNS(ctx context.Context, tun string, rules []model.Rule, s
 	if e.cfg.DNSAddr == "" {
 		return nil, errors.New("работает только с установленной службой")
 	}
-	local, err := e.localNames(rules, s)
+	local, err := e.localNames(tun, rules, s)
 	if err != nil {
 		return nil, err
 	}
@@ -196,9 +196,20 @@ func (e *Engine) systemDNS() func() []string {
 	}
 }
 
+func (e *Engine) tunName() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.tunnel == nil {
+		return ""
+	}
+	return e.tunnel.name
+}
+
 // localNames решает, какие имена спрашивать у системного DNS: рабочие (правила «Напрямую»),
 // российские и имена без точки или из локальной сети.
-func (e *Engine) localNames(rules []model.Rule, s model.Settings) (func(string) bool, error) {
+// Домены поиска, которые раздаёт сеть, не учитываем: чужая точка доступа могла бы назвать «com».
+// Верим им, только если они пришли от другого VPN, например рабочего.
+func (e *Engine) localNames(own string, rules []model.Rule, s model.Settings) (func(string) bool, error) {
 	// В режиме «Всё через VPN» рабочие имена всё равно знает только рабочий DNS.
 	routes := xray.Routes(rules, model.Settings{RuDirect: s.RuDirect && !s.Global})
 	routes = slices.DeleteFunc(routes, func(r xray.Route) bool { return len(r.Domains) == 0 })
@@ -206,7 +217,13 @@ func (e *Engine) localNames(rules []model.Rule, s model.Settings) (func(string) 
 	if err != nil {
 		return nil, err
 	}
-	_, search := e.cfg.System.DNS()
+	servers, search := e.cfg.System.DNS()
+	if !slices.ContainsFunc(servers, func(ip string) bool {
+		iface := e.cfg.System.RouteIface(ip)
+		return iface != own && e.cfg.System.IsTunnel(iface)
+	}) {
+		search = nil
+	}
 	suffixes := append([]string{"arpa", "local", "lan", "internal", "home"}, search...)
 	return func(name string) bool {
 		if !strings.Contains(name, ".") {
@@ -303,7 +320,7 @@ func (e *Engine) Check(ctx context.Context, text string) (CheckResult, error) {
 	if !isDomain {
 		name, ips = "", []netip.Addr{ip}
 	} else {
-		local, err := e.localNames(rules, s)
+		local, err := e.localNames(e.tunName(), rules, s)
 		if err != nil {
 			return res, err
 		}

@@ -17,6 +17,9 @@ import (
 // DNSListen — адрес, на котором работает защита DNS.
 const DNSListen = "127.0.0.1:53"
 
+// DNSOnTun — настройка DNS привязана к туннелю и исчезает вместе с ним.
+const DNSOnTun = false
+
 const nrptKey = `SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig\{6C617A03-4C61-4A7A-9D51-2F6B0C7E13A4}`
 
 // SetDNS ставит правило NRPT: Windows отправляет все запросы на ip и не спрашивает

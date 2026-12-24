@@ -33,6 +33,7 @@ func (*Android) FreeTun() string                               { return "laz" }
 func (*Android) AddBypass(string, Network) error               { return nil }
 func (*Android) DeleteBypass(string, Network)                  {}
 func (*Android) KillSwitchOn(string, []string) (string, error) { return "", nil }
+func (*Android) KillSwitchActive() bool                        { return true }
 func (*Android) KillSwitchOff(string) error                    { return nil }
 func (*Android) SetDNS(string, string) (func(), error)         { return func() {}, nil }
 func (*Android) Lookup(context.Context, string)                {}

@@ -2,9 +2,11 @@
 package geo
 
 import (
+	"bufio"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"regexp"
@@ -154,28 +156,42 @@ func LoadIPs(path, list string) (*IPs, error) {
 	return s, err
 }
 
-// find возвращает запись со списком code. Файл — protobuf: повторяющееся поле 1, внутри поле 1 — имя.
+const maxEntry = 64 << 20
+
+// find возвращает запись со списком code. Файл — protobuf: повторяющееся поле 1, внутри первое поле — имя.
+// Чужие записи пропускаем, не загружая: весь файл занял бы в памяти десятки мегабайт.
 func find(path, code string) ([]byte, error) {
-	b, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	var found []byte
-	err = Fields(b, func(n int, _ uint64, entry []byte) error {
-		if n != 1 || found != nil {
-			return nil
+	defer f.Close()
+	r := bufio.NewReaderSize(f, 64<<10)
+	for {
+		tag, err := binary.ReadUvarint(r)
+		if errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("нет списка %q", code)
 		}
-		return Fields(entry, func(n int, _ uint64, name []byte) error {
-			if n == 1 && strings.EqualFold(string(name), code) {
-				found = slices.Clone(entry) // чтобы не держать в памяти весь файл
+		size, serr := binary.ReadUvarint(r)
+		if err != nil || serr != nil || tag != 1<<3|2 || size > maxEntry {
+			return nil, errFormat
+		}
+		// Имя: метка поля, длина до 127 и сам текст.
+		head, err := r.Peek(int(min(size, 129)))
+		if err != nil || len(head) < 2 || head[0] != 1<<3|2 || head[1] > 127 || len(head) < 2+int(head[1]) {
+			return nil, errFormat
+		}
+		if strings.EqualFold(string(head[2:2+head[1]]), code) {
+			entry := make([]byte, size)
+			if _, err := io.ReadFull(r, entry); err != nil {
+				return nil, errFormat
 			}
-			return nil
-		})
-	})
-	if err == nil && found == nil {
-		err = fmt.Errorf("нет списка %q", code)
+			return entry, nil
+		}
+		if _, err := r.Discard(int(size)); err != nil {
+			return nil, errFormat
+		}
 	}
-	return found, err
 }
 
 // Fields обходит поля одного сообщения protobuf.

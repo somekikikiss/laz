@@ -330,3 +330,14 @@ func (Windows) IsTunnel(iface string) bool {
 	all, err := adapters()
 	return err == nil && all[luid].tunnel
 }
+
+// KillSwitchActive проверяет, что правила на месте.
+func (Windows) KillSwitchActive() bool {
+	s, err := session()
+	if err != nil {
+		return false
+	}
+	defer s.Close()
+	ids, err := ownRules(s)
+	return err == nil && len(ids) > 0
+}

@@ -12,6 +12,9 @@ import (
 // DNSListen — адрес туннеля: systemd-resolved отправляет запросы интерфейса через него самого.
 const DNSListen = "10.255.77.1:53"
 
+// DNSOnTun — настройка DNS привязана к туннелю и исчезает вместе с ним.
+const DNSOnTun = true
+
 // SetDNS просит systemd-resolved отправлять все запросы на ip. Настройка привязана к туннелю
 // и исчезает вместе с ним, даже если служба упадёт.
 func (Linux) SetDNS(tun, ip string) (stop func(), err error) {

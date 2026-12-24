@@ -162,7 +162,7 @@ class HomePage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final (title, light) = look(store);
-    final s = store.status, off = store.phase == 'off', server = store.current, t = store.traffic;
+    final s = store.status, off = store.phase == 'off', server = store.current;
     final muted = Theme.of(context).colorScheme.onSurfaceVariant;
     final message = s['message'] as String? ?? '';
     return _Center([
@@ -201,14 +201,17 @@ class HomePage extends StatelessWidget {
         maintainSize: true,
         maintainAnimation: true,
         maintainState: true,
-        child: Column(children: [
+        child: ValueListenableBuilder(
+          valueListenable: store.traffic,
+          builder: (context, t, _) => Column(children: [
           Row(children: [
             _traffic(context, Icons.arrow_downward, t['down_rate'], t['down']),
             _traffic(context, Icons.arrow_upward, t['up_rate'], t['up']),
           ]),
           const SizedBox(height: 6),
           _hint(context, 'и напрямую ${size(((t['direct_down'] ?? 0) as num) + ((t['direct_up'] ?? 0) as num))}'),
-        ]),
+          ]),
+        ),
       ),
       if (!store.mobile)
         Row(mainAxisAlignment: MainAxisAlignment.center, spacing: 16, children: [
@@ -495,10 +498,13 @@ class _RulesPageState extends State<RulesPage> {
         onReorder: (from, to) => _edit((r) => r.insert(to > from ? to - 1 : to, r.removeAt(from))),
         itemBuilder: (context, i) {
           final r = rules[i], v = r['value'] as String;
+          final name = Text(v.startsWith('domain:') ? v.substring(7) : v, overflow: TextOverflow.ellipsis);
+          final pick = _picker(r['action'] as String, store.busy ? null : (a) => _edit((l) => l[i]['action'] = a));
+          final narrow = MediaQuery.sizeOf(context).width < 640; // на телефоне действие под именем
           return Row(key: ValueKey('$i$v'), children: [
             ReorderableDragStartListener(index: i, child: const Padding(padding: EdgeInsets.all(12), child: Icon(Icons.drag_handle, size: 20))),
-            Expanded(child: Text(v.startsWith('domain:') ? v.substring(7) : v, overflow: TextOverflow.ellipsis)),
-            _picker(r['action'] as String, store.busy ? null : (a) => _edit((l) => l[i]['action'] = a)),
+            Expanded(child: narrow ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [name, pick]) : name),
+            if (!narrow) pick,
             Switch(value: r['enabled'] == true, onChanged: store.busy ? null : (e) => _edit((l) => l[i]['enabled'] = e)),
             IconButton(tooltip: 'Удалить', onPressed: store.busy ? null : () => _edit((l) => l.removeAt(i)), icon: const Icon(Icons.delete_outline)),
           ]);

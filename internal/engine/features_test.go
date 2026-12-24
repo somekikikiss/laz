@@ -38,7 +38,7 @@ func TestDNSProtection(t *testing.T) {
 	addr := l.LocalAddr().String()
 	_ = l.Close()
 
-	sys := &fakeSystem{net: home}
+	sys := &fakeSystem{net: home, route: "utun9"} // DNS пришёл от рабочего VPN
 	sys.lookup = func(name string) { _, _ = dns.Exchange(t.Context(), "udp", addr, dns.QueryA(name)) }
 	e := newEngine(t, dir, sys)
 	e.cfg.DNSAddr, e.cfg.DoH = addr, []string{resolver.URL}
@@ -100,10 +100,17 @@ func TestTraffic(t *testing.T) {
 	_, _, _ = e.AddLinks(newServer(t, dir, "raw").link)
 	_ = e.Connect("")
 	for i := range uint64(2) {
-		waitFor(t, e, "подключение", func(s Snapshot) bool { return isOn(s) && s.Traffic.Down >= i*size })
-		e.mu.Lock()
-		client := e.tunnel.client
-		e.mu.Unlock()
+		var client *http.Client
+		// При перечитывании настроек фаза остаётся «подключён», а туннель на миг пропадает.
+		waitFor(t, e, "подключение", func(s Snapshot) bool {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			if e.tunnel == nil || s.Traffic.Down < i*size {
+				return false
+			}
+			client = e.tunnel.client
+			return true
+		})
 		resp, err := client.Get(site.URL)
 		if err != nil {
 			t.Fatal(err)

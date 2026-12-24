@@ -181,3 +181,12 @@ func BootID() string {
 
 // IsTunnel узнаёт интерфейс VPN.
 func (MacOS) IsTunnel(iface string) bool { return strings.HasPrefix(iface, "utun") }
+
+// KillSwitchActive проверяет, что правила на месте: их могла сбросить другая программа.
+func (MacOS) KillSwitchActive() bool {
+	rules, err := run("", "/sbin/pfctl", "-a", anchor, "-sr")
+	info, ierr := run("", "/sbin/pfctl", "-s", "info")
+	main, merr := run("", "/sbin/pfctl", "-sr")
+	return err == nil && ierr == nil && merr == nil && strings.Contains(rules, "block") &&
+		strings.Contains(info, "Status: Enabled") && strings.Contains(main, `anchor "com.apple/*"`)
+}

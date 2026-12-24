@@ -5,8 +5,6 @@ cd "$(dirname "$0")/.."
 sdk=${ANDROID_HOME:-/usr/local/lib/android/sdk} image='system-images;android-34;google_apis;x86_64'
 export PATH=$sdk/platform-tools:$sdk/emulator:$sdk/cmdline-tools/latest/bin:$PATH
 sdkmanager --install emulator "$image" >/dev/null
-echo no | avdmanager create avd -n laz -k "$image" -f >/dev/null
-emulator -avd laz -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim >build/emulator.log 2>&1 &
 scripts/fetch-xray.sh linux-amd64
 x=build/xray-linux-amd64/xray keys=$($x x25519)
 priv=$(sed -n '1s/.*: *//p' <<<"$keys") pub=$(sed -n '2s/.*: *//p' <<<"$keys") id=11111111-2222-3333-4444-555555555555
@@ -15,19 +13,26 @@ cat > build/srv.json <<J
 "streamSettings":{"network":"raw","security":"reality","realitySettings":{"target":"www.cloudflare.com:443","serverNames":["www.cloudflare.com"],"privateKey":"$priv","shortIds":["ab"]}}}],
 "outbounds":[{"protocol":"freedom"}]}
 J
+link=$(printf 'vless://%s@10.0.2.2:8443?type=tcp&security=reality&sni=www.cloudflare.com&pbk=%s&sid=ab&flow=xtls-rprx-vision#t' $id "$pub" | base64 -w0)
+# Сборка идёт дольше всего, поэтому делаем её до запуска эмулятора.
+(cd gui && flutter build apk --debug --target-platform android-x64 --target integration_test/vpn_test.dart --dart-define=LAZ_LINK="$link" | tail -5)
+date +"%T приложение собрано"
+echo no | avdmanager create avd -n laz -k "$image" -f >/dev/null
+emulator -avd laz -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim >build/emulator.log 2>&1 &
 $x run -c build/srv.json > build/srv.log 2>&1 &
 srv=$!
-adb wait-for-device
+timeout 120 adb wait-for-device || { tail -20 build/emulator.log; exit 1; }
 timeout 240 sh -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
-link=$(printf 'vless://%s@10.0.2.2:8443?type=tcp&security=reality&sni=www.cloudflare.com&pbk=%s&sid=ab&flow=xtls-rprx-vision#t' $id "$pub" | base64 -w0)
+date +"%T эмулятор загрузился"
 # Разрешение на VPN обычно даёт человек в окне Android; здесь выдаём его, как только приложение поставится.
 (until adb shell appops set local.laz.app ACTIVATE_VPN allow 2>/dev/null && adb shell pm list packages | grep -q local.laz.app; do sleep 0.5; done
  adb shell pm grant local.laz.app android.permission.POST_NOTIFICATIONS) >/dev/null 2>&1 &
-(cd gui && flutter test integration_test/vpn_test.dart -d emulator-5554 --dart-define=LAZ_LINK="$link") > build/android-test.log 2>&1 &
+(cd gui && timeout 420 flutter test integration_test/vpn_test.dart -d emulator-5554 --dart-define=LAZ_LINK="$link") > build/android-test.log 2>&1 &
 t=$!
 trap 'kill $srv 2>/dev/null; adb emu kill >/dev/null 2>&1 || true' EXIT
 bad(){ echo "ОШИБКА: $1"; tail -40 build/android-test.log; adb logcat -d | grep -iE 'laz|vpn' | tail -60; tail -20 build/srv.log; exit 1; }
-for _ in $(seq 300); do adb shell ip link show tun0 >/dev/null 2>&1 && grep -q cp.cloudflare.com\\\|gstatic build/access.log 2>/dev/null && break; kill -0 $t 2>/dev/null || bad "приложение завершилось"; sleep 1; done
+for n in $(seq 300); do adb shell ip link show tun0 >/dev/null 2>&1 && grep -q cp.cloudflare.com\\\|gstatic build/access.log 2>/dev/null && break; kill -0 $t 2>/dev/null || bad "приложение завершилось"; sleep 1; [ $n = 300 ] && bad "VPN не поднялся за отведённое время"; done
+echo "ок: VPN поднялся"
 sleep 3
 adb shell curl -sf -m 15 -o /dev/null https://www.wikipedia.org && echo "ок: сайт открывается" || bad "сайт через VPN"
 grep -q wikipedia build/access.log && echo "ок: трафик пришёл на сервер" || bad "трафик мимо сервера"

@@ -14,6 +14,9 @@ import (
 // DNSListen — адрес, на котором работает защита DNS.
 const DNSListen = "127.0.0.1:53"
 
+// DNSOnTun — настройка DNS привязана к туннелю и исчезает вместе с ним.
+const DNSOnTun = false
+
 const dnsKey = "State:/Network/Service/local.laz.dns/DNS"
 
 // SetDNS просит macOS отправлять запросы DNS на ip. Настройки Wi-Fi и рабочего VPN не меняются:

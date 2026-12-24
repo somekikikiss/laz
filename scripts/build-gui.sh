@@ -16,6 +16,16 @@ replace() { # файл, что, на что — и падаем, если шаб
   grep -q -- "$2" "$1" || { echo "в $1 нет «$2»" >&2; exit 1; }
   sed -i "s#$2#$3#g" "$1"
 }
+# Go собирает одинаковый файл на любой машине, поэтому служба подписывается заранее на Маке автора
+# (scripts/sign-services.sh), а здесь только сверяется с подписью. Ключа на сервере сборки нет.
+signed() { # система, папка
+  local from=packaging/signed/${1/\//-}
+  (cd "$2" && sha256sum -- * )
+  if grep -q "\"version\": \"$version\"" "$from/manifest.json" 2>/dev/null; then
+    cp "$from"/manifest.{json,sig} "$2/"
+    go run ./cmd/lazsign check "$key" "$2" "$version" "$1"
+  else echo "Сборка без подписи: обновление службы спросит пароль"; fi
+}
 mkdir -p build/dist
 case $kind in
 linux)
@@ -27,8 +37,9 @@ linux)
   out=build/laz-$version-linux-x64
   rm -rf "$out"; cp -r gui/build/linux/x64/release/bundle "$out"
   mkdir "$out/service"
-  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$flags" -o "$out/service/laz" ./cmd/laz
+  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags "$flags" -o "$out/service/laz" ./cmd/laz
   cp build/xray-linux-amd64/{xray,geoip.dat,geosite.dat} packaging/linux/{laz.service,install.sh,uninstall.sh} "$out/service/"
+  signed linux/amd64 "$out/service"
   cp build/xray-linux-amd64/LICENSE "$out/Xray-LICENSE.txt"
   cp packaging/linux/README.txt gui/laz.png "$out/"
   tar -czf "build/dist/Laz-$version-linux-x64.tar.gz" -C build "$(basename "$out")"
@@ -45,8 +56,9 @@ windows)
   redist=$(ls -d "/c/Program Files/Microsoft Visual Studio/"*/*/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT | tail -1)
   cp "$redist"/{msvcp140,vcruntime140,vcruntime140_1}.dll build/windows/
   mkdir build/windows/service
-  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$flags" -o build/windows/service/laz.exe ./cmd/laz
+  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags "$flags" -o build/windows/service/laz.exe ./cmd/laz
   cp build/xray-windows-amd64/{xray.exe,wintun.dll,geoip.dat,geosite.dat} build/windows/service/
+  signed windows/amd64 build/windows/service
   cp build/xray-windows-amd64/LICENSE build/windows/Xray-LICENSE.txt
   cp build/xray-windows-amd64/LICENSE-Wintun build/windows/Wintun-LICENSE.txt
   cp gui/laz.ico build/
@@ -76,7 +88,7 @@ G
   cp build/xray-android-$xarch/{geoip.dat,geosite.dat} $a/assets/
   cp build/xray-android-$xarch/xray $a/jniLibs/$abi/libxray.so
   CC=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/$cc-linux-android26-clang \
-    CGO_ENABLED=1 GOOS=android GOARCH=$goarch go build -trimpath -buildmode=c-shared \
+    CGO_ENABLED=1 GOOS=android GOARCH=$goarch go build -trimpath -buildvcs=false -buildmode=c-shared \
     -ldflags "-s -w -extldflags=-Wl,-z,max-page-size=16384,-soname,liblaz.so" -o $a/jniLibs/$abi/liblaz.so ./cmd/lazandroid
   rm -f $a/jniLibs/$abi/liblaz.h
   [ "$kind" = android-test ] && exit 0

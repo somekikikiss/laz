@@ -25,7 +25,15 @@ class Store extends ChangeNotifier {
   bool _polling = false;
 
   Json get settings => (status['settings'] as Json?) ?? {};
-  Json get traffic => (status['traffic'] as Json?) ?? {};
+  /// Меняется каждую секунду, поэтому отдельно: иначе с ним перерисовывалось бы всё окно.
+  final traffic = ValueNotifier<Json>({});
+
+  void _accept(Json s) {
+    final t = (s['traffic'] as Json?) ?? {};
+    if (!mapEquals(t, traffic.value)) traffic.value = t;
+    status = {...s}..remove('traffic');
+  }
+
   List<Json> list(String key) => ((status[key] as List?) ?? []).cast<Json>();
   String get phase => status['phase'] as String? ?? 'off';
   bool get outdated => !mobile && online && appVersion != 'dev' && status['version'] != appVersion;
@@ -62,7 +70,7 @@ class Store extends ChangeNotifier {
     _polling = false;
     loaded = true;
     online = r['status'] != null;
-    if (online) status = r['status'] as Json;
+    if (online) _accept(r['status'] as Json);
     if (!online && r['offline'] != true && r['error'] != null) notice = r['error'] as String;
     if (outdated && !updating && !updateFailed) unawaited(_selfUpdate());
     if (before != jsonEncode([status, online, loaded])) notifyListeners();
@@ -89,7 +97,7 @@ class Store extends ChangeNotifier {
     notifyListeners();
     final r = await backend.call(request);
     busy = false;
-    if (r['status'] != null) status = r['status'] as Json;
+    if (r['status'] != null) _accept(r['status'] as Json);
     if (r['logs'] != null) logs = (r['logs'] as List).cast<String>();
     if (r['check'] != null) site = r['check'] as Json;
     final text = (r['error'] ?? r['info'] ?? '') as String;

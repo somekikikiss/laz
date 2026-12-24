@@ -27,6 +27,7 @@ type System interface {
 	DeleteBypass(host string, n system.Network)
 	KillSwitchOn(token string, bypass []string) (string, error)
 	KillSwitchOff(token string) error
+	KillSwitchActive() bool
 	SetDNS(tun, ip string) (stop func(), err error)
 	Lookup(ctx context.Context, name string)
 	DNS() (servers, search []string)
@@ -53,9 +54,11 @@ type Config struct {
 	ProbeURLs []string
 	Tick      time.Duration
 	Health    time.Duration
-	DNSAddr   string   // где слушает защита DNS; пусто — недоступна
-	DoH       []string // DNS-серверы, к которым ходим через туннель
-	GeoDir    string   // папка для скачанных списков
+	Guard     time.Duration // как часто проверять, что kill switch на месте
+	DNSAddr   string        // где слушает защита DNS; пусто — недоступна
+	DNSOnTun  bool          // настройка DNS живёт вместе с туннелем, и для нового туннеля её нужно ставить заново
+	DoH       []string      // DNS-серверы, к которым ходим через туннель
+	GeoDir    string        // папка для скачанных списков
 	GeoURL    string
 	Version   string
 	TunFile   func() *os.File // готовый туннель от системы (Android); nil — Xray создаёт сам
@@ -100,6 +103,9 @@ func New(cfg Config) (*Engine, error) {
 	if cfg.Health == 0 {
 		cfg.Health = 20 * time.Second
 	}
+	if cfg.Guard == 0 {
+		cfg.Guard = 30 * time.Second
+	}
 	e := &Engine{cfg: cfg, state: st, phase: Off, delays: map[string]int{}, restart: make(chan struct{}, 1)}
 	e.cfg.Runner.Log = e.logf
 	return e, nil
@@ -117,8 +123,13 @@ func (e *Engine) Resume() {
 	e.mu.Unlock()
 	if active {
 		e.logf("демон перезапущен, возвращаю VPN")
-		if err := e.Connect(""); err == nil {
-			return
+		for range 3 { // сразу после падения система может быть ещё не готова
+			err := e.Connect("")
+			if err == nil {
+				return
+			}
+			e.logf("не вышло: " + err.Error())
+			time.Sleep(e.cfg.Tick / 3)
 		}
 	}
 	_ = e.cfg.System.KillSwitchOff(token)
@@ -188,7 +199,10 @@ func (e *Engine) Connect(id string) error {
 		e.mu.Unlock()
 	}
 
-	if err := e.applyKillSwitch(true); err != nil {
+	if err := e.applyKillSwitch(true); err != nil && running {
+		// Прежняя защита ещё стоит, и прервать здесь значит оставить человека без VPN.
+		e.logf("kill switch не обновился: " + err.Error())
+	} else if err != nil {
 		return fmt.Errorf("kill switch не включился: %w", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -246,11 +260,16 @@ func (e *Engine) applyKillSwitch(vpnOn bool) error {
 	want := vpnOn && e.state.Settings.KillSwitch
 	token, hosts, was := e.state.PFToken, slices.Clone(e.state.Settings.BypassHosts), e.ks
 	e.mu.Unlock()
+	old, kept := token, false
 	var err error
 	switch {
 	case want:
 		token, err = e.cfg.System.KillSwitchOn(token, hosts)
-		if err != nil {
+		if err != nil && was {
+			// Старые правила лучше, чем открытая сеть.
+			token = old
+			kept = e.cfg.System.KillSwitchActive()
+		} else if err != nil {
 			_ = e.cfg.System.KillSwitchOff(token)
 			token = ""
 		}
@@ -260,12 +279,31 @@ func (e *Engine) applyKillSwitch(vpnOn bool) error {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.ks = want && err == nil
+	e.ks = want && (err == nil || kept)
 	e.state.PFToken = token
 	if serr := e.saveLocked(); err == nil {
 		err = serr
 	}
 	return err
+}
+
+// guardKillSwitch возвращает правила, если их сбросила другая программа.
+func (e *Engine) guardKillSwitch(ctx context.Context) {
+	for sleep(ctx, e.cfg.Guard) {
+		e.mu.Lock()
+		on := e.cfg.Tun && e.state.Settings.KillSwitch
+		e.mu.Unlock()
+		if !on || e.cfg.System.KillSwitchActive() || !e.opMu.TryLock() {
+			continue // opMu занят — kill switch и так сейчас меняют
+		}
+		if ctx.Err() == nil {
+			e.logf("kill switch сбросила другая программа, возвращаю")
+			if err := e.applyKillSwitch(true); err != nil {
+				e.logf("kill switch не включился: " + err.Error())
+			}
+		}
+		e.opMu.Unlock()
+	}
 }
 
 func (e *Engine) serverLocked(id string) *model.Server {
@@ -292,6 +330,7 @@ func (e *Engine) run(ctx context.Context, stopped chan struct{}, manual bool) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	wg.Go(func() { e.countTraffic(ctx) })
+	wg.Go(func() { e.guardKillSwitch(ctx) })
 	backoff := time.Second
 	choose := !manual
 	for ctx.Err() == nil {
@@ -512,12 +551,15 @@ func (e *Engine) ping(ctx context.Context, n system.Network) error {
 	if len(servers) == 0 {
 		return errors.New("нет серверов")
 	}
+	slots := make(chan struct{}, 8)
 	results := make([]int, len(servers))
 	targets := make([]xray.Target, len(servers))
 	var wg sync.WaitGroup
 	for i, s := range servers {
 		results[i] = -1
 		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
 			if t, err := e.resolve(ctx, s); err == nil {
 				targets[i] = t
 			}
@@ -536,12 +578,20 @@ func (e *Engine) ping(ctx context.Context, n system.Network) error {
 		}
 		proc, err := e.runner().Start(conf, probe)
 		if err != nil {
-			return err
+			// Один сервер, который Xray не понимает, не должен мешать остальным.
+			if usable = e.accepted(ctx, probe, usable, n.Iface); len(usable) == 0 {
+				return err
+			}
+			if conf, err = xray.Prober(probe, usable, n.Iface); err != nil {
+				return err
+			}
+			if proc, err = e.runner().Start(conf, probe); err != nil {
+				return err
+			}
 		}
 		defer proc.Stop()
-		slots := make(chan struct{}, 8)
 		for i, t := range targets {
-			if t.Link == nil {
+			if t.Link == nil || !slices.ContainsFunc(usable, func(u xray.Target) bool { return u.ID == t.ID }) {
 				continue
 			}
 			wg.Go(func() {
@@ -563,6 +613,31 @@ func (e *Engine) ping(ctx context.Context, n system.Network) error {
 		e.delays[s.ID] = results[i]
 	}
 	return nil
+}
+
+// accepted оставляет серверы, чьи настройки Xray принимает.
+func (e *Engine) accepted(ctx context.Context, p xray.Probe, all []xray.Target, iface string) (good []xray.Target) {
+	ok := make([]bool, len(all))
+	slots := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for i, t := range all {
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			if ctx.Err() != nil {
+				return
+			}
+			conf, err := xray.Prober(p, []xray.Target{t}, iface)
+			ok[i] = err == nil && e.runner().Test(conf) == nil
+		})
+	}
+	wg.Wait()
+	for i, t := range all {
+		if ok[i] {
+			good = append(good, t)
+		}
+	}
+	return good
 }
 
 // autoSelect переходит на самый быстрый живой сервер, если автовыбор включён.

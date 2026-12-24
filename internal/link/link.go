@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // VLESS — разобранная ссылка.
@@ -60,7 +62,7 @@ func Parse(raw string) (*VLESS, error) {
 	}
 	q := u.Query()
 	v := &VLESS{
-		Name:        strings.TrimSpace(u.Fragment),
+		Name:        cleanName(u.Fragment),
 		UUID:        u.User.Username(),
 		Host:        u.Hostname(),
 		Port:        port,
@@ -69,10 +71,10 @@ func Parse(raw string) (*VLESS, error) {
 		Network:     strings.ToLower(or(q.Get("type"), "raw")),
 		Security:    strings.ToLower(or(q.Get("security"), "none")),
 		SNI:         or(q.Get("sni"), q.Get("peer")),
-		Fingerprint: or(q.Get("fp"), "chrome"),
+		Fingerprint: fingerprint(q.Get("fp")),
 		PublicKey:   q.Get("pbk"),
 		ShortID:     q.Get("sid"),
-		SpiderX:     q.Get("spx"),
+		SpiderX:     spider(q.Get("spx")),
 		MLDSA65:     q.Get("pqv"),
 		Path:        q.Get("path"),
 		HostHeader:  q.Get("host"),
@@ -91,6 +93,12 @@ func Parse(raw string) (*VLESS, error) {
 	if v.Name == "" {
 		v.Name = v.Host
 	}
+	if !encRe.MatchString(v.Encryption) {
+		return nil, errors.New("в ссылке неверное поле encryption")
+	}
+	if v.Flow != "" && v.Flow != "xtls-rprx-vision" && v.Flow != "xtls-rprx-vision-udp443" {
+		return nil, fmt.Errorf("режим flow=%s не поддерживается", printable(v.Flow))
+	}
 	switch v.Network {
 	case "tcp":
 		v.Network = "raw"
@@ -100,13 +108,16 @@ func Parse(raw string) (*VLESS, error) {
 	default:
 		return nil, fmt.Errorf("транспорт %q не поддерживается", printable(v.Network))
 	}
+	if v.Network == "xhttp" && !slices.Contains([]string{"", "auto", "packet-up", "stream-up", "stream-one"}, v.Mode) {
+		v.Mode = "auto"
+	}
 	if h := q.Get("headerType"); v.Network == "raw" && h != "" && h != "none" {
 		return nil, fmt.Errorf("маскировка headerType=%s не поддерживается", printable(h))
 	}
 	switch v.Security {
 	case "reality":
-		if v.PublicKey == "" || v.SNI == "" {
-			return nil, errors.New("в Reality-ссылке нет pbk или sni")
+		if err := checkReality(v.PublicKey, v.ShortID, v.SNI); err != nil {
+			return nil, err
 		}
 	case "tls":
 		if t := q.Get("allowInsecure"); t == "1" || t == "true" {
@@ -121,14 +132,15 @@ func Parse(raw string) (*VLESS, error) {
 		return nil, fmt.Errorf("защита %q не поддерживается", printable(v.Security))
 	}
 	if e := strings.TrimSpace(q.Get("extra")); e != "" {
-		var obj map[string]any
-		if json.Unmarshal([]byte(e), &obj) != nil {
-			return nil, errors.New("поле extra в ссылке повреждено")
+		if v.Extra, err = cleanExtra(e); err != nil {
+			return nil, err
 		}
-		v.Extra = json.RawMessage(e)
 	}
 	return v, nil
 }
+
+// maxServers — предел для одного списка: огромная подписка не должна подвесить службу.
+const maxServers = 500
 
 // ParseList разбирает текст со ссылками или тело подписки (обычный текст либо base64).
 // Возвращает исходные ссылки и число строк, которые не удалось использовать.
@@ -160,6 +172,10 @@ func ParseList(body string) (links []string, skipped int, err error) {
 			if firstErr == nil {
 				firstErr = perr
 			}
+			continue
+		}
+		if len(links) == maxServers {
+			skipped++
 			continue
 		}
 		links = append(links, line)
@@ -194,6 +210,20 @@ func or(a, b string) string {
 		return a
 	}
 	return b
+}
+
+// cleanName убирает управляющие символы: имя попадает в терминал и меню.
+func cleanName(s string) string {
+	s = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+			return -1
+		}
+		return r
+	}, s))
+	if r := []rune(s); len(r) > 100 {
+		s = string(r[:100])
+	}
+	return s
 }
 
 func printable(s string) string {
