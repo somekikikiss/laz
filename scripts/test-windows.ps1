@@ -19,10 +19,17 @@ $laz = "$b\laz.exe"; $svcdir = "$env:ProgramFiles\Laz\service"
 function Clean { & $laz down *> $null; & $laz uninstall; Get-Process xray, laz -ErrorAction SilentlyContinue | Stop-Process -Force }
 trap { Write-Host "ОШИБКА: $_ $($_.InvocationInfo.PositionMessage)"; & $laz logs; Clean; exit 1 }
 function Ok($m) { Write-Host "ок: $m" }
-function Bad($m) {
-  Write-Host "ОШИБКА: $m"; & $laz status; & $laz logs; route print -4; Get-Content "$b\srv.log" -Tail 20 -ErrorAction SilentlyContinue
+$failed = 0
+function Fatal($m) {
+  Bad $m; route print -4; Get-Content "$b\srv.log" -Tail 10 -ErrorAction SilentlyContinue
   Get-WinEvent -LogName System -MaxEvents 15 | Format-Table TimeCreated, Message -Wrap
   Clean; exit 1
+}
+# Ошибку записываем и идём дальше: один прогон должен показать всё, что сломано.
+function Bad($m) {
+  $script:failed++
+  Write-Host "ОШИБКА: $m"; & $laz status; & $laz logs | Select-Object -Last 8
+  Get-Content "$b\access.log" -Tail 8 -ErrorAction SilentlyContinue
 }
 function Web($url, [string[]]$more) { curl.exe -s -m 15 -o NUL @more $url; return $LASTEXITCODE -eq 0 }
 function WaitOn { foreach ($i in 1..100) { if ((& $laz status 2>$null) -match 'VPN подключён') { return $true }; Start-Sleep -Milliseconds 300 }; return $false }
@@ -37,9 +44,9 @@ New-NetRoute -DestinationPrefix "$mask/32" -InterfaceIndex $r.ifIndex -NextHop $
 # У серверов сборки DNS с особым маршрутом мимо туннеля, ставим обычный.
 Set-DnsClientServerAddress -InterfaceIndex $r.ifIndex -ServerAddresses 1.1.1.1
 $before = (Get-NetRoute -AddressFamily IPv4 | ForEach-Object DestinationPrefix | Sort-Object) -join ' '
-& $laz install (& $laz whoami); if ($LASTEXITCODE) { Bad 'установка службы' }
+& $laz install (& $laz whoami); if ($LASTEXITCODE) { Fatal 'установка службы' }
 foreach ($i in 1..50) { & $laz status *> $null; if (!$LASTEXITCODE) { break }; Start-Sleep -Milliseconds 200 }
-if ($LASTEXITCODE) { Bad 'служба не отвечает' }; Ok 'служба установлена и отвечает'
+if ($LASTEXITCODE) { Fatal 'служба не отвечает' }; Ok 'служба установлена и отвечает'
 
 $keys = & "$b\xray.exe" x25519
 $priv = ($keys[0] -split ': *')[1]; $pub = ($keys[1] -split ': *')[1]; $id = '11111111-2222-3333-4444-555555555555'
@@ -55,8 +62,14 @@ $srv = Start-Process "$svcdir\xray.exe" "run -c `"$b\srv.json`"" -PassThru -NoNe
 Start-Sleep 2
 "vless://${id}@${ip}:8443?type=tcp&security=reality&sni=www.cloudflare.com&pbk=$pub&sid=ab&flow=xtls-rprx-vision#t" | & $laz add | Out-Null
 & $laz up | Out-Null
-if (!(WaitOn)) { Bad 'подключение' }
+if (!(WaitOn)) { Fatal 'подключение' }
 if ((& $laz status) -match 'kill switch включён') { Ok 'подключён, kill switch включён' } else { Bad 'kill switch' }
+Write-Host '-- диагностика'
+curl.exe -s -m 6 -o NUL -w 'по адресу 1.1.1.1: %{http_code} %{errormsg}\n' https://1.1.1.1
+nslookup -timeout=4 www.wikipedia.org 1.1.1.1 2>&1 | Select-Object -Last 3
+Resolve-DnsName www.wikipedia.org -Type A -QuickTimeout -ErrorAction Continue 2>&1 | Out-String | Write-Host
+Get-DnsClientServerAddress -AddressFamily IPv4 | Format-Table InterfaceAlias, ServerAddresses | Out-String | Write-Host
+Write-Host '-- конец диагностики'
 if (Web 'https://www.wikipedia.org') { Ok 'сайт открывается' } else { Bad 'сайт через VPN' }
 if (Select-String wikipedia "$b\access.log" -Quiet) { Ok 'трафик пришёл на сервер' } else { Bad 'трафик мимо сервера' }
 if (Web 'https://1.0.0.1' @('--interface', $ip, '-m', '5')) { Bad 'kill switch пропустил мимо туннеля' } else { Ok 'мимо туннеля не пройти' }
@@ -78,3 +91,4 @@ if (Web 'https://1.0.0.1' @('--interface', $ip)) { Ok 'без VPN сеть ра�
 if (Get-DnsClientNrptRule | Where-Object Name -eq '{6C617A03-4C61-4A7A-9D51-2F6B0C7E13A4}') { Bad 'правило DNS осталось' }
 $srv | Stop-Process -Force
 & $laz uninstall; if ($LASTEXITCODE -or (Get-Service Laz -ErrorAction SilentlyContinue)) { Bad 'удаление' } else { Ok 'служба удалена' }
+if ($failed) { Write-Host "Всего ошибок: $failed"; exit 1 }
