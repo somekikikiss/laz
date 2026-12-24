@@ -191,13 +191,13 @@ func outbound(tag string, t Target, iface string) obj {
 	case "grpc":
 		stream["grpcSettings"] = obj{"serviceName": v.ServiceName, "multiMode": strings.EqualFold(v.Mode, "multi")}
 	}
-	user := obj{"id": v.UUID, "encryption": v.Encryption}
+	settings := obj{"address": t.IP, "port": v.Port, "id": v.UUID, "encryption": v.Encryption}
 	if v.Flow != "" {
-		user["flow"] = v.Flow
+		settings["flow"] = v.Flow
 	}
 	return obj{
 		"tag": tag, "protocol": "vless",
-		"settings":       obj{"vnext": []obj{{"address": t.IP, "port": v.Port, "users": []obj{user}}}},
+		"settings":       settings,
 		"streamSettings": stream,
 	}
 }

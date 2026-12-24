@@ -4,6 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 sdk=${ANDROID_HOME:-/usr/local/lib/android/sdk} image='system-images;android-34;google_apis;x86_64'
 export PATH=$sdk/platform-tools:$sdk/emulator:$sdk/cmdline-tools/latest/bin:$PATH
+export ANDROID_AVD_HOME=$HOME/.android/avd # иначе avdmanager и emulator могут искать устройство в разных папках
+mkdir -p "$ANDROID_AVD_HOME"
 sdkmanager --install emulator "$image" >/dev/null
 scripts/fetch-xray.sh linux-amd64
 x=build/xray-linux-amd64/xray keys=$($x x25519)
