@@ -10,17 +10,16 @@ sdkmanager --install emulator "$image" >/dev/null
 scripts/fetch-xray.sh linux-amd64
 x=build/xray-linux-amd64/xray keys=$($x x25519)
 priv=$(sed -n '1s/.*: *//p' <<<"$keys") pub=$(sed -n '2s/.*: *//p' <<<"$keys") id=11111111-2222-3333-4444-555555555555
-# Время по шагам: поиск имени, соединение по IPv4 и по IPv6. По нему видно, что тормозит и не уходит ли что мимо.
-measure(){ echo "--- $1"; adb shell su 0 sh -s <<'S' 2>&1 | tr -d '\r' | cut -c1-200
-until dumpsys connectivity | grep -q 'Active default network: [0-9]'; do sleep 1; done
-timeout 100 tcpdump -lni any 'port 53 or (tcp[tcpflags] & (tcp-syn|tcp-rst) != 0) or (ip6 and tcp)' >/data/local/tmp/dump 2>/dev/null &
+# Время поиска имени и соединения по IPv4, плюс пакеты DNS: обычного (53) и зашифрованного (853).
+measure(){ echo "--- $1, зашифрованный DNS: $2"; adb shell su 0 sh -s "$2" <<'S' 2>&1 | tr -d '\r' | cut -c1-190
+settings put global private_dns_mode $1; sleep 3
+timeout 100 tcpdump -lni tun0 'port 53 or port 853' >/data/local/tmp/dump 2>/dev/null &
 sleep 1
-t(){ a=$(date +%s%N); r=$("$@" 2>&1 </dev/null | head -n 1); echo "$(( ($(date +%s%N)-a)/1000000 )) мс: $* -> $r"; }
-for h in www.wikipedia.org www.debian.org; do t su 2000 ping -4 -c 1 -W 1 $h; t su 2000 ping6 -c 1 -W 1 $h; t su 2000 nc -4 -w 8 $h 80; t su 2000 nc -6 -w 8 $h 80; t su 2000 nc -w 8 $h 80; done
-t su 2000 nc -w 8 1.0.0.1 80; t su 2000 nc -6 -w 8 2606:4700:4700::1111 80
-echo "маршруты IPv6:"; for i in $(ls /sys/class/net); do echo "$i: $(ip -6 route show table $i 2>&1 | tr '\n' ';')"; done
-ip -6 route get 2606:4700:4700::1111 uid 2000; ip -6 rule show | head -30
-echo "пакеты:"; grep -E '2606:4700|2620:|2001:|2603:|\.80: |\.80 >|(wikipedia|wikimedia|debian)' /data/local/tmp/dump | head -60
+t(){ a=$(date +%s); r=$("$@" 2>&1 </dev/null | head -n 1); echo "$(date +%T) $(( $(date +%s)-a )) с: $* -> ${r:-соединился}"; }
+for h in www.debian.org www.kernel.org www.gnu.org; do t su 2000 nc -4 -w 12 $h 80; done
+sleep 12 # за это время сервер закрывает простаивающее соединение
+for h in www.python.org www.apache.org; do t su 2000 nc -4 -w 12 $h 80; done
+grep -E '\.853[ :]|debian|kernel|gnu|python|apache' /data/local/tmp/dump | cut -c1-150 | head -90
 S
 }
 cat > build/srv.json <<J
@@ -40,25 +39,26 @@ srv=$!
 timeout 120 adb wait-for-device || { tail -20 build/emulator.log; exit 1; }
 timeout 240 sh -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
 date +"%T эмулятор загрузился"
-measure "без VPN" || true
 # Разрешение на VPN обычно даёт человек в окне Android; здесь выдаём его, как только приложение поставится.
 (until adb shell appops set local.laz.app ACTIVATE_VPN allow 2>/dev/null && adb shell pm list packages | grep -q local.laz.app; do sleep 0.5; done
  adb shell pm grant local.laz.app android.permission.POST_NOTIFICATIONS) >/dev/null 2>&1 &
-(cd gui && timeout 420 flutter test --reporter expanded integration_test/vpn_test.dart -d emulator-5554 --dart-define=LAZ_LINK="$link") > build/android-test.log 2>&1 &
+(cd gui && timeout 700 flutter test --reporter expanded integration_test/vpn_test.dart -d emulator-5554 --dart-define=LAZ_LINK="$link") > build/android-test.log 2>&1 &
 t=$!
 trap 'kill $srv 2>/dev/null; adb emu kill >/dev/null 2>&1 || true' EXIT
 # curl в образе Android нет, поэтому открываем сайты по HTTP через nc.
 web(){ local r; r=$(adb shell "(printf 'GET / HTTP/1.0\r\nHost: $1\r\n\r\n'; sleep ${2:-4}) | nc -w ${2:-4} $1 80" 2>&1 | head -c 200 | tr -d '\0'); [[ $r == HTTP/* ]] || { echo "ответ $1: ${r:-пусто}"; return 1; }; }
 try(){ for _ in 1 2 3 4; do web "$1" 8 && return 0; done; return 1; } # эмулятор медленный, и связь может как раз переподключаться
 bad(){ set +e; echo "ОШИБКА: $1"
-  for _ in $(seq ${2:-120}); do kill -0 $t 2>/dev/null || break; sleep 1; done # тест сам напечатает журнал, но может и зависнуть
+  for _ in $(seq ${2:-330}); do kill -0 $t 2>/dev/null || break; sleep 1; done # тест сам напечатает журнал, но может и зависнуть
   echo "окно: $(adb shell dumpsys activity activities | grep -m1 -i resumedactivity)"; echo "разрешение: $(adb shell appops get local.laz.app ACTIVATE_VPN)"
   tail -60 build/android-test.log; tail -20 build/access.log; adb logcat -d | grep -iE 'local.laz.app: |Laz  |Vpn  |libxray|flutter |AndroidRuntime' | tail -40; tail -20 build/srv.log; exit 1; }
 for n in $(seq 200); do grep -q LAZ-READY build/android-test.log && break; kill -0 $t 2>/dev/null || bad "приложение завершилось"; sleep 1; [ $n = 200 ] && bad "VPN не поднялся за отведённое время" 1; done
 tun=$(adb shell ip -o addr | sed -n 's/^[0-9]*: \(tun[0-9]*\) .*/\1/p' | head -1); echo "интерфейс: ${tun:-не виден}"
 echo "ок: VPN поднялся"
 sleep 3
-measure "с VPN" || true
+measure "с VPN" opportunistic || true
+measure "с VPN" off || true
+adb shell settings put global private_dns_mode opportunistic
 try www.wikipedia.org && echo "ок: сайт открывается" || bad "сайт через VPN"
 grep -q wikipedia build/access.log && echo "ок: трафик пришёл на сервер" || bad "трафик мимо сервера"
 try ya.ru || bad "ya.ru"

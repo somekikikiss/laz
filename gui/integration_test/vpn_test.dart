@@ -28,11 +28,11 @@ void main() {
 
     if (!await wait('on')) fail('не подключился: ${(await b.call({'cmd': 'logs'}))['logs']}');
     debugPrint('LAZ-READY');
-    await Future<void>.delayed(const Duration(seconds: 150)); // в это время скрипт проверяет сеть снаружи
+    await Future<void>.delayed(const Duration(seconds: 330)); // в это время скрипт проверяет сеть снаружи
     final logs = (await b.call({'cmd': 'logs'}))['logs'] as List;
     debugPrint('Журнал:\n${logs.join('\n')}\nконец журнала');
     expect((await ok({'cmd': 'status'}))['phase'], 'on');
     final s = await ok({'cmd': 'disconnect'});
     expect(s['phase'], 'off');
-  }, timeout: const Timeout(Duration(minutes: 6)));
+  }, timeout: const Timeout(Duration(minutes: 10)));
 }
