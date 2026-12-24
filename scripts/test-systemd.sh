@@ -13,7 +13,7 @@ trap 'docker rm -f $srv $cli >/dev/null 2>&1; docker network rm $net >/dev/null 
 docker build -q -t laz-test-systemd - >/dev/null <<'D' || exit 1
 FROM debian:13-slim
 RUN apt-get update -qq && apt-get install -yqq --no-install-recommends systemd systemd-resolved dbus iproute2 nftables curl ca-certificates procps >/dev/null && useradd -u 1000 me && useradd -u 1001 other
-CMD ["/sbin/init"]
+CMD ["/lib/systemd/systemd"]
 D
 docker network create $net >/dev/null || exit 1
 run=(docker run -d --network "$net" --sysctl net.ipv6.conf.all.disable_ipv6=1 -v "$PWD/$d:/laz:ro")
