@@ -10,16 +10,14 @@ sdkmanager --install emulator "$image" >/dev/null
 scripts/fetch-xray.sh linux-amd64
 x=build/xray-linux-amd64/xray keys=$($x x25519)
 priv=$(sed -n '1s/.*: *//p' <<<"$keys") pub=$(sed -n '2s/.*: *//p' <<<"$keys") id=11111111-2222-3333-4444-555555555555
-# Время поиска имени и соединения по IPv4, плюс пакеты DNS: обычного (53) и зашифрованного (853).
-measure(){ echo "--- $1, зашифрованный DNS: $2"; adb shell su 0 sh -s "$2" <<'S' 2>&1 | tr -d '\r' | cut -c1-190
-settings put global private_dns_mode $1; sleep 3
-timeout 100 tcpdump -lni tun0 'port 53 or port 853' >/data/local/tmp/dump 2>/dev/null &
-sleep 1
+# Поиск имён сразу после подключения. Пакеты DNS пишутся ещё до включения VPN, настройки Android не трогаем.
+record(){ adb shell "su 0 sh -c 'timeout 400 tcpdump -lni any \"port 53 or port 853\" >/data/local/tmp/dump 2>/dev/null'" >/dev/null 2>&1 & }
+measure(){ echo "--- $1"; adb shell su 0 sh -s <<'S' 2>&1 | tr -d '\r' | cut -c1-190
 t(){ a=$(date +%s); r=$("$@" 2>&1 </dev/null | head -n 1); echo "$(date +%T) $(( $(date +%s)-a )) с: $* -> ${r:-соединился}"; }
-for h in www.debian.org www.kernel.org www.gnu.org; do t su 2000 nc -4 -w 12 $h 80; done
-sleep 12 # за это время сервер закрывает простаивающее соединение
-for h in www.python.org www.apache.org; do t su 2000 nc -4 -w 12 $h 80; done
-grep -E '\.853[ :]|debian|kernel|gnu|python|apache' /data/local/tmp/dump | cut -c1-150 | head -90
+settings get global private_dns_mode
+for h in www.debian.org www.debian.org www.kernel.org www.gnu.org www.python.org www.apache.org; do t su 2000 nc -4 -w 20 $h 80; done
+echo "резолвер:"; dumpsys dnsresolver | grep -iE 'netid|private|valid|1\.1\.1\.1|8\.8\.8\.8|timeout' | head -50
+echo "пакеты:"; grep tun0 /data/local/tmp/dump | cut -c1-150 | head -130
 S
 }
 cat > build/srv.json <<J
@@ -39,6 +37,7 @@ srv=$!
 timeout 120 adb wait-for-device || { tail -20 build/emulator.log; exit 1; }
 timeout 240 sh -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
 date +"%T эмулятор загрузился"
+record
 # Разрешение на VPN обычно даёт человек в окне Android; здесь выдаём его, как только приложение поставится.
 (until adb shell appops set local.laz.app ACTIVATE_VPN allow 2>/dev/null && adb shell pm list packages | grep -q local.laz.app; do sleep 0.5; done
  adb shell pm grant local.laz.app android.permission.POST_NOTIFICATIONS) >/dev/null 2>&1 &
@@ -56,9 +55,7 @@ for n in $(seq 200); do grep -q LAZ-READY build/android-test.log && break; kill 
 tun=$(adb shell ip -o addr | sed -n 's/^[0-9]*: \(tun[0-9]*\) .*/\1/p' | head -1); echo "интерфейс: ${tun:-не виден}"
 echo "ок: VPN поднялся"
 sleep 3
-measure "с VPN" opportunistic || true
-measure "с VPN" off || true
-adb shell settings put global private_dns_mode opportunistic
+measure "сразу после подключения" || true
 try www.wikipedia.org && echo "ок: сайт открывается" || bad "сайт через VPN"
 grep -q wikipedia build/access.log && echo "ок: трафик пришёл на сервер" || bad "трафик мимо сервера"
 try ya.ru || bad "ya.ru"
