@@ -1,0 +1,11 @@
+{
+  "version": "0.4.0",
+  "platform": "windows/amd64",
+  "sha256": {
+    "geoip.dat": "0e5380f9386523be10408024796895cf020c723f5983beb16776ea6db697ed6a",
+    "geosite.dat": "4abb2103fb786456108124e82271ea99ca6f9dd109937f33e7181da614f295ba",
+    "laz.exe": "5006c48c699838feddfc2d1b12b55c5b3d0ef2e08a1bfc74ff4d7dd4a3831bfa",
+    "wintun.dll": "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce",
+    "xray.exe": "ae822a90c80378365c4656b6606b3f226d36aa7cd4c1255c37fb8f031fcab3eb"
+  }
+}

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"time"
 
 	"laz/internal/engine"
@@ -30,26 +29,8 @@ type Response struct {
 	Status *engine.Snapshot `json:"status,omitempty"`
 	Logs   []string         `json:"logs,omitempty"`
 
-	Check *engine.CheckResult `json:"check,omitempty"`
-}
-
-// Listen создаёт сокет, доступный только владельцу uid: другие пользователи Мака им не управляют.
-func Listen(path string, uid int) (net.Listener, error) {
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	l, err := net.Listen("unix", path)
-	if err != nil {
-		return nil, err
-	}
-	if err = os.Chmod(path, 0o600); err == nil && uid != os.Getuid() {
-		err = os.Chown(path, uid, -1)
-	}
-	if err != nil {
-		_ = l.Close()
-		return nil, err
-	}
-	return l, nil
+	Check   *engine.CheckResult `json:"check,omitempty"`
+	Offline bool                `json:"offline,omitempty"` // служба не отвечает
 }
 
 // Serve отвечает на запросы. update ставит новую версию службы из указанной папки.
@@ -76,14 +57,15 @@ func Serve(ctx context.Context, l net.Listener, e *engine.Engine, update func(di
 					resp.Error = err.Error()
 				}
 			} else {
-				resp = handle(ctx, e, req)
+				resp = Handle(ctx, e, req)
 			}
 			_ = json.NewEncoder(c).Encode(resp)
 		}()
 	}
 }
 
-func handle(ctx context.Context, e *engine.Engine, r Request) (resp Response) {
+// Handle выполняет один запрос. Android вызывает его напрямую, без сокета.
+func Handle(ctx context.Context, e *engine.Engine, r Request) (resp Response) {
 	life := ctx // обновление списков переживает сам запрос
 	ctx, cancel := context.WithTimeout(ctx, 110*time.Second)
 	defer cancel()
@@ -138,7 +120,7 @@ func handle(ctx context.Context, e *engine.Engine, r Request) (resp Response) {
 
 func Call(path string, req Request) (Response, error) {
 	var resp Response
-	c, err := net.Dial("unix", path)
+	c, err := dial(path)
 	if err != nil {
 		return resp, errors.New("служба Laz не запущена или не установлена")
 	}
@@ -153,4 +135,24 @@ func Call(path string, req Request) (Response, error) {
 		return resp, errors.New(resp.Error)
 	}
 	return resp, nil
+}
+
+// Bridge связывает окно со службой: читает запросы по строке, на каждый отвечает строкой.
+func Bridge(path string, in io.Reader, out io.Writer) error {
+	dec, enc := json.NewDecoder(in), json.NewEncoder(out)
+	for {
+		var req Request
+		if err := dec.Decode(&req); errors.Is(err, io.EOF) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		resp, err := Call(path, req)
+		if err != nil && resp.Error == "" {
+			resp = Response{Error: err.Error(), Offline: true}
+		}
+		if err := enc.Encode(resp); err != nil {
+			return err
+		}
+	}
 }

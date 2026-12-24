@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 struct Server: Codable, Identifiable, Equatable {
@@ -119,8 +120,14 @@ func asciiHost(_ text: String) -> String {
 }
 
 @MainActor
+final class Meter: ObservableObject {
+    @Published var traffic = Traffic()
+}
+
+@MainActor
 final class Store: ObservableObject {
     @Published var status = Status()
+    let meter = Meter()
     @Published var online = false
     @Published var loaded = false
     @Published var busy = false
@@ -136,9 +143,21 @@ final class Store: ObservableObject {
         Task { [weak self] in
             while let self {
                 await self.refresh()
-                try? await Task.sleep(for: .seconds(1))
+                try? await Task.sleep(for: .seconds(Self.windowVisible ? 1 : 5)) // значку в строке меню хватает и пяти
             }
         }
+    }
+
+    private static var windowVisible: Bool {
+        NSApp?.windows.contains { $0.canBecomeMain && $0.occlusionState.contains(.visible) } ?? false
+    }
+
+    /// Трафик меняется каждую секунду, поэтому он отдельно: иначе вместе с ним перерисовывались бы всё окно и меню.
+    private func accept(_ new: Status) {
+        if new.traffic != meter.traffic { meter.traffic = new.traffic }
+        var s = new
+        s.traffic = Traffic()
+        if s != status { status = s }
     }
 
     var current: Server? {
@@ -149,7 +168,7 @@ final class Store: ObservableObject {
         let result = await Task.detached { Result { try callDaemon(Request(cmd: "status")) } }.value
         switch result {
         case .success(let r):
-            if let s = r.status, s != status { status = s }
+            if let s = r.status { accept(s) }
             if !online { online = true }
             let old = r.status.map { $0.version != appVersion } ?? true
             if outdated != old { outdated = old }
@@ -170,7 +189,7 @@ final class Store: ObservableObject {
             busy = false
             switch result {
             case .success(let r):
-                if let s = r.status { status = s }
+                if let s = r.status { accept(s) }
                 if let l = r.logs { logs = l }
                 if let i = r.info, !i.isEmpty { notice = i }
             case .failure(let e):

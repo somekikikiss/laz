@@ -29,9 +29,9 @@ type Probe struct {
 type Options struct {
 	Target   Target
 	Probe    Probe
-	Iface    string // физический интерфейс; пусто в режиме разработки
-	TunName  string // пусто — без TUN
-	IPv6     bool
+	Iface    string   // физический интерфейс; пусто в режиме разработки
+	TunName  string   // пусто — без TUN
+	Routes   []string // что направить в туннель; пусто — маршруты уже настроены системой (Android)
 	Rules    []model.Rule
 	Settings model.Settings
 }
@@ -45,18 +45,14 @@ const (
 func Main(o Options) ([]byte, error) {
 	inbounds := []obj{probeInbound(o.Probe, []string{probeUser})}
 	if o.TunName != "" {
-		routes := []string{"0.0.0.0/0"}
-		if o.IPv6 {
-			routes = append(routes, "::/0") // иначе IPv6 пойдёт мимо туннеля
+		tun := obj{"name": o.TunName, "mtu": 1500}
+		if len(o.Routes) > 0 {
+			tun["gateway"], tun["autoSystemRoutingTable"] = []string{TunGateway}, o.Routes
+			tun["autoOutboundsInterface"] = o.Iface
 		}
 		inbounds = append(inbounds, obj{
 			"tag": "tun", "protocol": "tun", "port": 0,
-			"settings": obj{
-				"name": o.TunName, "mtu": 1500,
-				"gateway":                []string{TunGateway},
-				"autoSystemRoutingTable": routes,
-				"autoOutboundsInterface": o.Iface,
-			},
+			"settings": tun,
 			"sniffing": obj{"enabled": true, "destOverride": []string{"http", "tls", "quic"}},
 		})
 	}
@@ -195,13 +191,15 @@ func outbound(tag string, t Target, iface string) obj {
 	case "grpc":
 		stream["grpcSettings"] = obj{"serviceName": v.ServiceName, "multiMode": strings.EqualFold(v.Mode, "multi")}
 	}
-	user := obj{"id": v.UUID, "encryption": v.Encryption}
+	settings := obj{"address": t.IP, "port": v.Port, "id": v.UUID, "encryption": v.Encryption}
 	if v.Flow != "" {
-		user["flow"] = v.Flow
+		// Без -udp443 Xray молча отбрасывает UDP на порт 443: HTTP/3 и DNS в Android ждут впустую до полуминуты.
+		// На сервер уходит обычное имя режима, там ничего менять не нужно.
+		settings["flow"] = strings.TrimSuffix(v.Flow, "-udp443") + "-udp443"
 	}
 	return obj{
 		"tag": tag, "protocol": "vless",
-		"settings":       obj{"vnext": []obj{{"address": t.IP, "port": v.Port, "users": []obj{user}}}},
+		"settings":       settings,
 		"streamSettings": stream,
 	}
 }

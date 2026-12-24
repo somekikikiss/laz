@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -22,14 +23,18 @@ type System interface {
 	Network() (system.Network, error)
 	OtherVPN(own string) string
 	FreeTun() string
-	AddBypass(host, gateway string) error
-	DeleteBypass(host, gateway string)
-	KillSwitchOn(token string, bypass []string) (string, error)
+	AddBypass(host string, n system.Network) error
+	DeleteBypass(host string, n system.Network)
+	// dns — серверы сети с публичными адресами. Служба DNS в Windows и systemd-resolved обращаются
+	// к ним через сетевую карту, минуя туннель, поэтому без разрешения имена перестали бы находиться.
+	KillSwitchOn(token string, bypass, dns []string) (string, error)
 	KillSwitchOff(token string) error
-	SetDNS(ip string) (stop func(), err error)
+	KillSwitchActive() bool
+	SetDNS(tun, ip string) (stop func(), err error)
 	Lookup(ctx context.Context, name string)
 	DNS() (servers, search []string)
 	RouteIface(ip string) string
+	IsTunnel(iface string) bool
 }
 
 type Phase string
@@ -47,14 +52,18 @@ type Config struct {
 	System    System
 	Runner    xray.Runner
 	Tun       bool // false — режим разработки: без TUN и root
+	TunRoutes func(ipv6 bool) []string
 	ProbeURLs []string
 	Tick      time.Duration
 	Health    time.Duration
-	DNSAddr   string   // где слушает защита DNS; пусто — недоступна
-	DoH       []string // DNS-серверы, к которым ходим через туннель
-	GeoDir    string   // папка для скачанных списков
+	Guard     time.Duration // как часто проверять, что kill switch на месте
+	DNSAddr   string        // где слушает защита DNS; пусто — недоступна
+	DNSOnTun  bool          // настройка DNS живёт вместе с туннелем, и для нового туннеля её нужно ставить заново
+	DoH       []string      // DNS-серверы, к которым ходим через туннель
+	GeoDir    string        // папка для скачанных списков
 	GeoURL    string
 	Version   string
+	TunFile   func() *os.File // готовый туннель от системы (Android); nil — Xray создаёт сам
 }
 
 type Engine struct {
@@ -80,9 +89,11 @@ type Engine struct {
 	geoBusy  bool
 	geoTried time.Time
 
-	opMu    sync.Mutex    // по одному включению/выключению за раз
-	restart chan struct{} // настройки изменились, пересобрать конфиг
-	subMu   sync.Mutex
+	opMu       sync.Mutex    // по одному включению/выключению за раз
+	restart    chan struct{} // настройки изменились, пересобрать конфиг
+	netChanged chan struct{} // новая сессия: сеть могла смениться
+	ksDNS      []string      // DNS-серверы, разрешённые в правилах kill switch
+	subMu      sync.Mutex
 }
 
 func New(cfg Config) (*Engine, error) {
@@ -96,12 +107,15 @@ func New(cfg Config) (*Engine, error) {
 	if cfg.Health == 0 {
 		cfg.Health = 20 * time.Second
 	}
-	e := &Engine{cfg: cfg, state: st, phase: Off, delays: map[string]int{}, restart: make(chan struct{}, 1)}
+	if cfg.Guard == 0 {
+		cfg.Guard = 30 * time.Second
+	}
+	e := &Engine{cfg: cfg, state: st, phase: Off, delays: map[string]int{}, restart: make(chan struct{}, 1), netChanged: make(chan struct{}, 1)}
 	e.cfg.Runner.Log = e.logf
 	return e, nil
 }
 
-// Resume возвращает VPN после падения демона. После перезагрузки Мака только убирает следы.
+// Resume возвращает VPN после падения демона. После перезагрузки компьютера только убирает следы.
 func (e *Engine) Resume() {
 	e.mu.Lock()
 	active := e.state.Active && e.state.BootID == e.cfg.BootID && e.cfg.BootID != ""
@@ -113,8 +127,13 @@ func (e *Engine) Resume() {
 	e.mu.Unlock()
 	if active {
 		e.logf("демон перезапущен, возвращаю VPN")
-		if err := e.Connect(""); err == nil {
-			return
+		for range 3 { // сразу после падения система может быть ещё не готова
+			err := e.Connect("")
+			if err == nil {
+				return
+			}
+			e.logf("не вышло: " + err.Error())
+			time.Sleep(e.cfg.Tick / 3)
 		}
 	}
 	_ = e.cfg.System.KillSwitchOff(token)
@@ -184,7 +203,10 @@ func (e *Engine) Connect(id string) error {
 		e.mu.Unlock()
 	}
 
-	if err := e.applyKillSwitch(true); err != nil {
+	if err := e.applyKillSwitch(true); err != nil && running {
+		// Прежняя защита ещё стоит, и прервать здесь значит оставить человека без VPN.
+		e.logf("kill switch не обновился: " + err.Error())
+	} else if err != nil {
 		return fmt.Errorf("kill switch не включился: %w", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -242,11 +264,16 @@ func (e *Engine) applyKillSwitch(vpnOn bool) error {
 	want := vpnOn && e.state.Settings.KillSwitch
 	token, hosts, was := e.state.PFToken, slices.Clone(e.state.Settings.BypassHosts), e.ks
 	e.mu.Unlock()
+	old, kept, dns := token, false, e.publicDNS()
 	var err error
 	switch {
 	case want:
-		token, err = e.cfg.System.KillSwitchOn(token, hosts)
-		if err != nil {
+		token, err = e.cfg.System.KillSwitchOn(token, hosts, dns)
+		if err != nil && was {
+			// Старые правила лучше, чем открытая сеть.
+			token = old
+			kept = e.cfg.System.KillSwitchActive()
+		} else if err != nil {
 			_ = e.cfg.System.KillSwitchOff(token)
 			token = ""
 		}
@@ -256,12 +283,55 @@ func (e *Engine) applyKillSwitch(vpnOn bool) error {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.ks = want && err == nil
+	e.ks = want && (err == nil || kept)
+	if err == nil {
+		e.ksDNS = dns
+	}
 	e.state.PFToken = token
 	if serr := e.saveLocked(); err == nil {
 		err = serr
 	}
 	return err
+}
+
+// publicDNS возвращает DNS-серверы сети, которые не входят в локальную сеть: локальные разрешены и так.
+func (e *Engine) publicDNS() (out []string) {
+	servers, _ := e.cfg.System.DNS()
+	for _, s := range servers {
+		if a, err := netip.ParseAddr(s); err == nil && a.IsGlobalUnicast() && !a.IsPrivate() {
+			out = append(out, a.Unmap().WithZone("").String())
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// guardKillSwitch возвращает правила, если их сбросила другая программа, и обновляет их после смены сети.
+func (e *Engine) guardKillSwitch(ctx context.Context) {
+	timer := time.NewTicker(e.cfg.Guard)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		case <-e.netChanged:
+		}
+		dns := e.publicDNS()
+		e.mu.Lock()
+		on, same := e.cfg.Tun && e.state.Settings.KillSwitch, slices.Equal(dns, e.ksDNS)
+		e.mu.Unlock()
+		if !on || same && e.cfg.System.KillSwitchActive() || !e.opMu.TryLock() {
+			continue // opMu занят — kill switch и так сейчас меняют
+		}
+		if ctx.Err() == nil {
+			e.logf("правила kill switch устарели или сброшены, ставлю заново")
+			if err := e.applyKillSwitch(true); err != nil {
+				e.logf("kill switch не включился: " + err.Error())
+			}
+		}
+		e.opMu.Unlock()
+	}
 }
 
 func (e *Engine) serverLocked(id string) *model.Server {
@@ -288,6 +358,7 @@ func (e *Engine) run(ctx context.Context, stopped chan struct{}, manual bool) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	wg.Go(func() { e.countTraffic(ctx) })
+	wg.Go(func() { e.guardKillSwitch(ctx) })
 	backoff := time.Second
 	choose := !manual
 	for ctx.Err() == nil {
@@ -350,7 +421,7 @@ func (e *Engine) session(ctx context.Context, n system.Network) error {
 	default:
 	}
 
-	target, err := resolve(ctx, server)
+	target, err := e.resolve(ctx, server)
 	if err != nil {
 		return err
 	}
@@ -358,21 +429,34 @@ func (e *Engine) session(ctx context.Context, n system.Network) error {
 	if err != nil {
 		return err
 	}
-	opts := xray.Options{Target: target, Probe: probe, Iface: n.Iface, IPv6: n.IPv6, Rules: rules, Settings: settings}
+	opts := xray.Options{Target: target, Probe: probe, Iface: n.Iface, Rules: rules, Settings: settings}
 	if e.cfg.Tun {
 		opts.TunName = e.cfg.System.FreeTun()
+		if e.cfg.TunRoutes != nil {
+			opts.Routes = e.cfg.TunRoutes(n.IPv6)
+		}
 		for _, h := range settings.BypassHosts {
-			if err := e.cfg.System.AddBypass(h, n.Gateway); err != nil {
+			if err := e.cfg.System.AddBypass(h, n); err != nil {
 				e.logf("маршрут в обход VPN для " + h + ": " + err.Error())
 			}
-			defer e.cfg.System.DeleteBypass(h, n.Gateway)
+			defer e.cfg.System.DeleteBypass(h, n)
 		}
 	}
 	conf, err := xray.Main(opts)
 	if err != nil {
 		return err
 	}
-	proc, err := e.runner().Start(conf, probe)
+	select {
+	case e.netChanged <- struct{}{}:
+	default:
+	}
+	runner := e.runner()
+	if e.cfg.TunFile != nil {
+		if runner.TunFD = e.cfg.TunFile(); runner.TunFD == nil {
+			return errors.New("Туннель закрыт системой")
+		}
+	}
+	proc, err := runner.Start(conf, probe)
 	if err != nil {
 		return err
 	}
@@ -386,7 +470,7 @@ func (e *Engine) session(ctx context.Context, n system.Network) error {
 	defer e.setTunnel(nil)
 	e.setPhase(On, "")
 	e.logf("VPN подключён")
-	e.syncDNS(ctx, rules, settings)
+	e.syncDNS(ctx, opts.TunName, rules, settings)
 
 	tick := time.NewTicker(e.cfg.Tick)
 	defer tick.Stop()
@@ -451,7 +535,7 @@ func (e *Engine) measure(ctx context.Context, p xray.Probe, user string) (d time
 	return 0, err
 }
 
-func resolve(ctx context.Context, s model.Server) (xray.Target, error) {
+func (e *Engine) resolve(ctx context.Context, s model.Server) (xray.Target, error) {
 	l, err := link.Parse(s.Link)
 	if err != nil {
 		return xray.Target{}, err
@@ -466,10 +550,15 @@ func resolve(ctx context.Context, s model.Server) (xray.Target, error) {
 	if err != nil || len(ips) == 0 {
 		// Системный DNS может быть недоступен из-за kill switch: спрашиваем сами,
 		// трафик демона в нём разрешён.
-		r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, network, "77.88.8.8:53")
-		}}
-		ips, err = r.LookupNetIP(c, "ip4", l.Host)
+		servers, _ := e.cfg.System.DNS()
+		for _, server := range append(servers, "77.88.8.8") {
+			r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort(server, "53"))
+			}}
+			if ips, err = r.LookupNetIP(c, "ip4", l.Host); err == nil && len(ips) > 0 {
+				break
+			}
+		}
 	}
 	if err != nil || len(ips) == 0 {
 		return t, errors.New("Не удалось узнать IP сервера")
@@ -494,13 +583,16 @@ func (e *Engine) ping(ctx context.Context, n system.Network) error {
 	if len(servers) == 0 {
 		return errors.New("нет серверов")
 	}
+	slots := make(chan struct{}, 8)
 	results := make([]int, len(servers))
 	targets := make([]xray.Target, len(servers))
 	var wg sync.WaitGroup
 	for i, s := range servers {
 		results[i] = -1
 		wg.Go(func() {
-			if t, err := resolve(ctx, s); err == nil {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			if t, err := e.resolve(ctx, s); err == nil {
 				targets[i] = t
 			}
 		})
@@ -518,12 +610,20 @@ func (e *Engine) ping(ctx context.Context, n system.Network) error {
 		}
 		proc, err := e.runner().Start(conf, probe)
 		if err != nil {
-			return err
+			// Один сервер, который Xray не понимает, не должен мешать остальным.
+			if usable = e.accepted(ctx, probe, usable, n.Iface); len(usable) == 0 {
+				return err
+			}
+			if conf, err = xray.Prober(probe, usable, n.Iface); err != nil {
+				return err
+			}
+			if proc, err = e.runner().Start(conf, probe); err != nil {
+				return err
+			}
 		}
 		defer proc.Stop()
-		slots := make(chan struct{}, 8)
 		for i, t := range targets {
-			if t.Link == nil {
+			if t.Link == nil || !slices.ContainsFunc(usable, func(u xray.Target) bool { return u.ID == t.ID }) {
 				continue
 			}
 			wg.Go(func() {
@@ -545,6 +645,31 @@ func (e *Engine) ping(ctx context.Context, n system.Network) error {
 		e.delays[s.ID] = results[i]
 	}
 	return nil
+}
+
+// accepted оставляет серверы, чьи настройки Xray принимает.
+func (e *Engine) accepted(ctx context.Context, p xray.Probe, all []xray.Target, iface string) (good []xray.Target) {
+	ok := make([]bool, len(all))
+	slots := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for i, t := range all {
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			if ctx.Err() != nil {
+				return
+			}
+			conf, err := xray.Prober(p, []xray.Target{t}, iface)
+			ok[i] = err == nil && e.runner().Test(conf) == nil
+		})
+	}
+	wg.Wait()
+	for i, t := range all {
+		if ok[i] {
+			good = append(good, t)
+		}
+	}
+	return good
 }
 
 // autoSelect переходит на самый быстрый живой сервер, если автовыбор включён.

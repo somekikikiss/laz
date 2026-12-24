@@ -17,8 +17,8 @@ swiftc -parse-as-library -target arm64-apple-macos14 app/Theme.swift scripts/ico
 build/icon build/Laz.iconset
 iconutil -c icns build/Laz.iconset -o "$app/Contents/Resources/Laz.icns"
 wait "$go_pid"
-cp build/xray/{xray,geoip.dat,geosite.dat} "$app/Contents/Resources/bin/"
-cp build/xray/LICENSE "$app/Contents/Resources/Xray-LICENSE.txt"
+cp build/xray-macos-arm64/{xray,geoip.dat,geosite.dat} "$app/Contents/Resources/bin/"
+cp build/xray-macos-arm64/LICENSE "$app/Contents/Resources/Xray-LICENSE.txt"
 cp scripts/install.sh scripts/uninstall.sh "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>

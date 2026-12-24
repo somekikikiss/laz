@@ -15,10 +15,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -28,29 +28,37 @@ const (
 	signContext   = "laz-update-v1\n" // подпись нельзя выдать за подпись чего-то другого
 )
 
-// Files — всё, из чего состоит служба. laz последний: он заменяется, когда остальное уже на месте.
-var Files = []string{"xray", "geoip.dat", "geosite.dat", "laz"}
+// Platform — система, для которой собрана служба.
+const Platform = runtime.GOOS + "/" + runtime.GOARCH
 
-type Manifest struct {
-	Version string            `json:"version"`
-	SHA256  map[string]string `json:"sha256"`
+// Files — всё, из чего состоит служба этой системы.
+var Files = filesFor(Platform)
+
+// filesFor возвращает файлы службы. laz последний: он заменяется, когда остальное уже на месте.
+func filesFor(platform string) []string {
+	if strings.HasPrefix(platform, "windows/") {
+		return []string{"xray.exe", "wintun.dll", "geoip.dat", "geosite.dat", "laz.exe"}
+	}
+	return []string{"xray", "geoip.dat", "geosite.dat", "laz"}
 }
 
-// Sign подписывает файлы сборки в папке dir.
-func Sign(key ed25519.PrivateKey, dir, version string) error {
-	m := Manifest{Version: version, SHA256: map[string]string{}}
-	for _, name := range Files {
-		f, err := os.Open(filepath.Join(dir, name))
+var mainFile = Files[len(Files)-1]
+
+type Manifest struct {
+	Version  string            `json:"version"`
+	Platform string            `json:"platform"`
+	SHA256   map[string]string `json:"sha256"`
+}
+
+// Sign подписывает файлы сборки в папке dir для указанной системы.
+func Sign(key ed25519.PrivateKey, dir, version, platform string) error {
+	m := Manifest{Version: version, Platform: platform, SHA256: map[string]string{}}
+	for _, name := range filesFor(platform) {
+		sum, err := hashFile(filepath.Join(dir, name))
 		if err != nil {
 			return err
 		}
-		h := sha256.New()
-		_, err = io.Copy(h, f)
-		_ = f.Close()
-		if err != nil {
-			return err
-		}
-		m.SHA256[name] = hex.EncodeToString(h.Sum(nil))
+		m.SHA256[name] = sum
 	}
 	b, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
@@ -61,6 +69,64 @@ func Sign(key ed25519.PrivateKey, dir, version string) error {
 	}
 	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(key, append([]byte(signContext), b...)))
 	return os.WriteFile(filepath.Join(dir, signatureName), []byte(sig), 0o644)
+}
+
+// Check сверяет папку dir с её подписанным описанием, как это потом сделает служба.
+func Check(key, dir, version, platform string) error {
+	m, err := readManifest(key, dir)
+	if err != nil {
+		return err
+	}
+	if m.Version != version || m.Platform != platform {
+		return fmt.Errorf("подписана сборка %s для %s, а нужна %s для %s", m.Version, m.Platform, version, platform)
+	}
+	for _, name := range filesFor(platform) {
+		sum, err := hashFile(filepath.Join(dir, name))
+		if err != nil {
+			return err
+		}
+		if sum != m.SHA256[name] {
+			return fmt.Errorf("файл %s не совпадает с подписанным", name)
+		}
+	}
+	return nil
+}
+
+func hashFile(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// readManifest читает описание сборки и проверяет его подпись.
+func readManifest(pub, dir string) (m Manifest, err error) {
+	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(pub))
+	if err != nil || len(key) != ed25519.PublicKeySize {
+		return m, errors.New("служба собрана без ключа, обновить её можно только с паролем")
+	}
+	b, err := readSmall(filepath.Join(dir, manifestName))
+	if err != nil {
+		return m, err
+	}
+	s, err := readSmall(filepath.Join(dir, signatureName))
+	if err != nil {
+		return m, err
+	}
+	sig, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(s)))
+	if err != nil || !ed25519.Verify(key, append([]byte(signContext), b...), sig) {
+		return m, errors.New("подпись обновления не подходит")
+	}
+	if json.Unmarshal(b, &m) != nil {
+		return m, errors.New("описание обновления повреждено")
+	}
+	return m, nil
 }
 
 type Updater struct {
@@ -74,25 +140,15 @@ type Updater struct {
 func (u *Updater) Install(src string) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	key, err := base64.StdEncoding.DecodeString(u.Key)
-	if err != nil || len(key) != ed25519.PublicKeySize {
-		return errors.New("служба собрана без ключа, обновить её можно только с паролем")
+	if v := filepath.VolumeName(src); len(v) > 2 || !filepath.IsAbs(src) {
+		return errors.New("нужна папка на этом компьютере") // служба не должна ходить на чужие серверы
 	}
-	b, err := readSmall(filepath.Join(src, manifestName))
+	m, err := readManifest(u.Key, src)
 	if err != nil {
 		return err
 	}
-	s, err := readSmall(filepath.Join(src, signatureName))
-	if err != nil {
-		return err
-	}
-	sig, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(s)))
-	if err != nil || !ed25519.Verify(key, append([]byte(signContext), b...), sig) {
-		return errors.New("подпись обновления не подходит")
-	}
-	var m Manifest
-	if err := json.Unmarshal(b, &m); err != nil {
-		return errors.New("описание обновления повреждено")
+	if m.Platform != Platform {
+		return fmt.Errorf("сборка для другой системы (%s)", m.Platform)
 	}
 	// Иначе старой подписанной сборкой можно было бы вернуть уже исправленную ошибку.
 	if newer, err := Newer(m.Version, u.Version); err != nil {
@@ -107,7 +163,7 @@ func (u *Updater) Install(src string) error {
 	}()
 	// Сначала копируем к себе и сверяем именно копию: исходный файл пользователь мог подменить после проверки.
 	for _, name := range Files {
-		sum, err := copyFile(filepath.Join(src, name), u.temp(name), name == "laz" || name == "xray")
+		sum, err := copyFile(filepath.Join(src, name), u.temp(name), name == mainFile || strings.HasPrefix(name, "xray"))
 		if err != nil {
 			return err
 		}
@@ -117,12 +173,12 @@ func (u *Updater) Install(src string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, u.temp("laz"), "version").Output()
+	out, err := exec.CommandContext(ctx, u.temp(mainFile), "version").Output()
 	if err != nil || strings.TrimSpace(string(out)) != m.Version {
 		return errors.New("новая служба не запускается, оставлена прежняя")
 	}
 	for _, name := range Files {
-		if err := os.Rename(u.temp(name), filepath.Join(u.Dir, name)); err != nil {
+		if err := replace(u.temp(name), filepath.Join(u.Dir, name)); err != nil {
 			return err
 		}
 	}
@@ -133,7 +189,7 @@ func (u *Updater) temp(name string) string { return filepath.Join(u.Dir, ".new-"
 
 // open не зависнет на канале и не примет устройство вместо файла.
 func open(path string) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, err := os.OpenFile(path, os.O_RDONLY|openFlags, 0)
 	if err != nil {
 		return nil, fmt.Errorf("в сборке нет файла %s", filepath.Base(path))
 	}

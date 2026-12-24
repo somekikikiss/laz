@@ -45,7 +45,7 @@ struct HomeView: View {
                 }
                 .pickerStyle(.segmented).labelsHidden()
                 // Место занято всегда, чтобы кнопка не прыгала.
-                TrafficView(traffic: s.traffic).opacity(s.phase == "off" ? 0 : 1).accessibilityHidden(s.phase == "off")
+                TrafficView(meter: store.meter).opacity(s.phase == "off" ? 0 : 1).accessibilityHidden(s.phase == "off")
                 HStack(spacing: 16) {
                     if s.killSwitchOn { Label("Kill switch", systemImage: "lock.fill") }
                     if s.dnsOn { Label("DNS защищён", systemImage: "checkmark.shield.fill") }
@@ -64,9 +64,10 @@ struct HomeView: View {
 
 /// Скорость сейчас и объём с момента включения. Считается только трафик через VPN-сервер, прямой — отдельной строкой.
 struct TrafficView: View {
-    let traffic: Traffic
+    @ObservedObject var meter: Meter
 
     var body: some View {
+        let traffic = meter.traffic
         VStack(spacing: 6) {
             HStack {
                 column("arrow.down", "Принято через VPN", traffic.downRate, traffic.down)

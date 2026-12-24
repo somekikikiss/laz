@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,6 +32,10 @@ type fakeSystem struct {
 	err   error
 	other string
 	calls []string
+	dns   []string // публичные DNS-серверы сети
+
+	ksErr   error       // чем ответит KillSwitchOn
+	dropped atomic.Bool // правила сбросила другая программа
 
 	route  string // интерфейс для любого адреса
 	lookup func(name string)
@@ -47,12 +52,13 @@ func (f *fakeSystem) Network() (system.Network, error) {
 	defer f.mu.Unlock()
 	return f.net, f.err
 }
-func (f *fakeSystem) OtherVPN(string) string           { return f.other }
-func (f *fakeSystem) FreeTun() string                  { return "" } // TUN требует root
-func (f *fakeSystem) AddBypass(h, g string) error      { f.add("bypass+" + h); return nil }
-func (f *fakeSystem) DeleteBypass(h, g string)         { f.add("bypass-" + h) }
-func (f *fakeSystem) KillSwitchOff(token string) error { f.add("ks-off"); return nil }
-func (f *fakeSystem) SetDNS(ip string) (func(), error) {
+func (f *fakeSystem) OtherVPN(string) string                     { return f.other }
+func (f *fakeSystem) FreeTun() string                            { return "" } // TUN требует root
+func (f *fakeSystem) AddBypass(h string, _ system.Network) error { f.add("bypass+" + h); return nil }
+func (f *fakeSystem) DeleteBypass(h string, _ system.Network)    { f.add("bypass-" + h) }
+func (f *fakeSystem) KillSwitchOff(token string) error           { f.add("ks-off"); return nil }
+func (f *fakeSystem) KillSwitchActive() bool                     { return !f.dropped.Load() }
+func (f *fakeSystem) SetDNS(_, ip string) (func(), error) {
 	f.add("dns+" + ip)
 	return func() { f.add("dns-") }, nil
 }
@@ -61,11 +67,24 @@ func (f *fakeSystem) Lookup(_ context.Context, name string) {
 		f.lookup(name)
 	}
 }
-func (f *fakeSystem) DNS() ([]string, []string) { return nil, []string{"corp"} }
-func (f *fakeSystem) RouteIface(string) string  { f.mu.Lock(); defer f.mu.Unlock(); return f.route }
-func (f *fakeSystem) KillSwitchOn(string, []string) (string, error) {
+func (f *fakeSystem) IsTunnel(iface string) bool { return strings.HasPrefix(iface, "utun") }
+func (f *fakeSystem) DNS() ([]string, []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string{"127.0.0.2", "192.168.1.1"}, f.dns...), []string{"corp"}
+}
+func (f *fakeSystem) RouteIface(string) string { f.mu.Lock(); defer f.mu.Unlock(); return f.route }
+func (f *fakeSystem) KillSwitchOn(_ string, _, dns []string) (string, error) {
+	if len(dns) > 0 {
+		f.add("ks-dns+" + strings.Join(dns, ","))
+	}
 	f.add("ks-on")
-	return "1", nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.ksErr == nil {
+		f.dropped.Store(false)
+	}
+	return "1", f.ksErr
 }
 
 const uuid = "11111111-2222-3333-4444-555555555555"
@@ -279,11 +298,11 @@ func TestFullConfigAccepted(t *testing.T) {
 	t.Parallel()
 	dir := xrayDir(t)
 	key := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
-	tg, err := resolve(context.Background(), model.Server{ID: "a", Link: "vless://" + uuid + "@192.0.2.1:443?type=xhttp&security=reality&sni=example.com&pbk=" + key + "&sid=ab"})
+	tg, err := newEngine(t, dir, &fakeSystem{}).resolve(context.Background(), model.Server{ID: "a", Link: "vless://" + uuid + "@192.0.2.1:443?type=xhttp&security=reality&sni=example.com&pbk=" + key + "&sid=ab"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	conf, err := xray.Main(xray.Options{Target: tg, Probe: xray.Probe{Port: 1080, Password: "x"}, Iface: "en0", TunName: "utun77", IPv6: true,
+	conf, err := xray.Main(xray.Options{Target: tg, Probe: xray.Probe{Port: 1080, Password: "x"}, Iface: "en0", TunName: "utun77", Routes: []string{"0.0.0.0/0", "::/0"},
 		Rules: []model.Rule{{Action: model.Direct, Value: "10.0.0.0/8", Enabled: true}}, Settings: model.Default().Settings})
 	if err != nil {
 		t.Fatal(err)
@@ -296,7 +315,7 @@ func TestFullConfigAccepted(t *testing.T) {
 func TestConnectRefusesSecondVPN(t *testing.T) {
 	sys := &fakeSystem{net: home, other: "utun9"}
 	e := newEngine(t, "/nonexistent", sys)
-	_, _, _ = e.AddLinks("vless://" + uuid + "@192.0.2.1:443?security=reality&sni=a.example&pbk=K")
+	_, _, _ = e.AddLinks("vless://" + uuid + "@192.0.2.1:443?security=reality&sni=a.example&pbk=" + strings.Repeat("A", 43))
 	if err := e.Connect(""); err == nil || !strings.Contains(err.Error(), "utun9") {
 		t.Fatal(err)
 	}
@@ -309,7 +328,7 @@ func TestResumeOnlyWithinSameBoot(t *testing.T) {
 	for boot, want := range map[string]bool{"boot": true, "other": false} {
 		sys := &fakeSystem{err: errors.New("нет сети")}
 		e := newEngine(t, "/nonexistent", sys)
-		_, _, _ = e.AddLinks("vless://" + uuid + "@192.0.2.1:443?security=reality&sni=a.example&pbk=K")
+		_, _, _ = e.AddLinks("vless://" + uuid + "@192.0.2.1:443?security=reality&sni=a.example&pbk=" + strings.Repeat("A", 43))
 		e.state.Active, e.state.BootID, e.state.PFToken = true, boot, "5"
 		e.Resume()
 		if got := e.Snapshot().Phase != Off; got != want {
