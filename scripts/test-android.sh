@@ -50,6 +50,10 @@ try(){ for _ in 1 2 3 4; do web "$1" 8 && return 0; done; return 1; } # эмул
 bad(){ set +e; echo "ОШИБКА: $1"
   for _ in $(seq ${2:-330}); do kill -0 $t 2>/dev/null || break; sleep 1; done # тест сам напечатает журнал, но может и зависнуть
   echo "окно: $(adb shell dumpsys activity activities | grep -m1 -i resumedactivity)"; echo "разрешение: $(adb shell appops get local.laz.app ACTIVATE_VPN)"
+  local pid; pid=$(adb shell pidof local.laz.app | tr -d '\r')
+  [ -z "$pid" ] || { echo "потоки приложения:"; adb shell su 0 debuggerd -j $pid > build/threads.txt 2>&1
+    awk 'BEGIN{RS="";ORS="\n\n"} /local\.laz|liblaz|pool-|"main"|Connectivity/' build/threads.txt | cut -c1-160 | head -150; }
+  adb logcat -d | grep -iE 'Relaunch|ActivityTaskManager.*laz|Config changes|ANR in' | tail -20 | cut -c1-260
   tail -60 build/android-test.log; tail -20 build/access.log; adb logcat -d | grep -iE 'local.laz.app: |Laz  |Vpn  |libxray|flutter |AndroidRuntime' | tail -40; tail -20 build/srv.log; exit 1; }
 for n in $(seq 200); do grep -q LAZ-READY build/android-test.log && break; kill -0 $t 2>/dev/null || bad "приложение завершилось"; sleep 1; [ $n = 200 ] && bad "VPN не поднялся за отведённое время" 1; done
 tun=$(adb shell ip -o addr | sed -n 's/^[0-9]*: \(tun[0-9]*\) .*/\1/p' | head -1); echo "интерфейс: ${tun:-не виден}"
