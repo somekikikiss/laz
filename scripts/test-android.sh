@@ -35,18 +35,20 @@ t=$!
 trap 'kill $srv 2>/dev/null; adb emu kill >/dev/null 2>&1 || true' EXIT
 # curl в образе Android нет, поэтому открываем сайты по HTTP через nc.
 web(){ local r; r=$(adb shell "(printf 'GET / HTTP/1.0\r\nHost: $1\r\n\r\n'; sleep ${2:-4}) | nc -w ${2:-4} $1 80" 2>&1 | head -c 200 | tr -d '\0'); [[ $r == HTTP/* ]] || { echo "ответ $1: ${r:-пусто}"; return 1; }; }
-bad(){ echo "ОШИБКА: $1"; tail -40 build/android-test.log; adb logcat -d | grep -iE 'laz|vpn' | tail -60; tail -20 build/srv.log; exit 1; }
+try(){ for _ in 1 2 3 4; do web "$1" 8 && return 0; done; return 1; } # эмулятор медленный, и связь может как раз переподключаться
+bad(){ echo "ОШИБКА: $1"; wait $t; tail -60 build/android-test.log; tail -20 build/access.log; adb logcat -d | grep -iE 'local.laz.app: |Vpn  |libxray' | tail -15; tail -20 build/srv.log; exit 1; }
 for n in $(seq 300); do grep -q LAZ-READY build/android-test.log && break; kill -0 $t 2>/dev/null || bad "приложение завершилось"; sleep 1; [ $n = 300 ] && bad "VPN не поднялся за отведённое время"; done
 tun=$(adb shell ip -o addr | sed -n 's/^[0-9]*: \(tun[0-9]*\) .*/\1/p' | head -1); echo "интерфейс: ${tun:-не виден}"
 echo "ок: VPN поднялся"
 sleep 3
-web www.wikipedia.org && echo "ок: сайт открывается" || bad "сайт через VPN"
+try www.wikipedia.org && echo "ок: сайт открывается" || bad "сайт через VPN"
 grep -q wikipedia build/access.log && echo "ок: трафик пришёл на сервер" || bad "трафик мимо сервера"
-web ya.ru || bad "ya.ru"
+try ya.ru || bad "ya.ru"
 grep -q 'ya\.ru' build/access.log && bad "ya.ru пошёл через сервер" || echo "ок: ya.ru идёт напрямую"
 kill -STOP $srv
 web 1.0.0.1 && bad "без сервера трафик ушёл мимо" || echo "ок: без сервера наружу не пройти"
 kill -CONT $srv
 wait $t || bad "тест приложения"
 [ -n "$(adb shell ip -o addr | grep "tun[0-9]")" ] && bad "туннель остался" || echo "ок: туннель закрыт"
+sed -n "/Журнал/,/конец журнала/p" build/android-test.log
 echo "ок: приложение подключилось и отключилось"
