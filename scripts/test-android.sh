@@ -10,6 +10,17 @@ sdkmanager --install emulator "$image" >/dev/null
 scripts/fetch-xray.sh linux-amd64
 x=build/xray-linux-amd64/xray keys=$($x x25519)
 priv=$(sed -n '1s/.*: *//p' <<<"$keys") pub=$(sed -n '2s/.*: *//p' <<<"$keys") id=11111111-2222-3333-4444-555555555555
+# Время по шагам: поиск имени, соединение по IPv4 и по IPv6. По нему видно, что тормозит.
+measure(){ echo "--- $1"; adb shell su 0 sh -s <<'S' 2>&1 | tr -d '\r' | cut -c1-200
+timeout 60 tcpdump -lni any 'port 53 or port 853 or (tcp[tcpflags] & (tcp-syn|tcp-rst) != 0) or ip6' >/data/local/tmp/dump 2>&1 &
+sleep 1
+t(){ a=$(date +%s%N); r=$("$@" 2>&1 </dev/null | head -n 1); echo "$(( ($(date +%s%N)-a)/1000000 )) мс: $* -> $r"; }
+for h in www.wikipedia.org ya.ru www.debian.org; do t su 2000 ping -c 1 -W 1 $h; t su 2000 nc -4 -w 8 -z $h 80; t su 2000 nc -w 8 -z $h 80; done
+t su 2000 nc -6 -w 8 -z 2606:4700:4700::1111 80
+ip rule | head -40; ip -6 rule | grep -i 'tun\|unreach\|prohibit'; ip -6 route show table all | grep -i 'default\|unreach' | head
+kill %1; sleep 1; grep -v 'ICMP6' /data/local/tmp/dump | head -70
+S
+}
 cat > build/srv.json <<J
 {"log":{"loglevel":"warning","access":"$PWD/build/access.log"},"inbounds":[{"port":8443,"protocol":"vless","settings":{"decryption":"none","clients":[{"id":"$id","flow":"xtls-rprx-vision"}]},
 "streamSettings":{"network":"raw","security":"reality","realitySettings":{"target":"www.cloudflare.com:443","serverNames":["www.cloudflare.com"],"privateKey":"$priv","shortIds":["ab"]}}}],
@@ -27,6 +38,7 @@ srv=$!
 timeout 120 adb wait-for-device || { tail -20 build/emulator.log; exit 1; }
 timeout 240 sh -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
 date +"%T эмулятор загрузился"
+measure "без VPN" || true
 # Разрешение на VPN обычно даёт человек в окне Android; здесь выдаём его, как только приложение поставится.
 (until adb shell appops set local.laz.app ACTIVATE_VPN allow 2>/dev/null && adb shell pm list packages | grep -q local.laz.app; do sleep 0.5; done
  adb shell pm grant local.laz.app android.permission.POST_NOTIFICATIONS) >/dev/null 2>&1 &
@@ -44,9 +56,7 @@ for n in $(seq 200); do grep -q LAZ-READY build/android-test.log && break; kill 
 tun=$(adb shell ip -o addr | sed -n 's/^[0-9]*: \(tun[0-9]*\) .*/\1/p' | head -1); echo "интерфейс: ${tun:-не виден}"
 echo "ок: VPN поднялся"
 sleep 3
-# По отдельности: соединение по адресу, поиск имени и всё вместе. По времени видно, что тормозит.
-adb shell 'for i in 1 2 3; do echo "адрес, попытка $i"; time sh -c "(printf \"GET / HTTP/1.0\r\n\r\n\"; sleep 2) | nc -w 10 1.0.0.1 80 | head -n 1"; done; for h in example.com example.org; do echo "имя $h"; time ping -c 1 -W 1 $h | head -n 1; done' 2>&1 | grep -v '^$\|user\|system'
-tail -12 build/access.log
+measure "с VPN" || true
 try www.wikipedia.org && echo "ок: сайт открывается" || bad "сайт через VPN"
 grep -q wikipedia build/access.log && echo "ок: трафик пришёл на сервер" || bad "трафик мимо сервера"
 try ya.ru || bad "ya.ru"
