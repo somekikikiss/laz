@@ -5,40 +5,74 @@ struct HomeView: View {
 
     var body: some View {
         let s = store.status, look = Look(store)
-        VStack(spacing: 18) {
-            Button { store.toggle() } label: {
-                Image(systemName: "power").font(.system(size: 46, weight: .medium))
-                    .foregroundStyle(s.phase == "off" ? Color.secondary : .white)
-                    .frame(width: 128, height: 128)
-                    .background(Circle().fill(s.phase == "off" ? Color.secondary.opacity(0.15) : look.color))
-            }
-            .buttonStyle(.plain)
-            .disabled(s.servers.isEmpty || store.busy)
-            .accessibilityLabel(s.phase == "off" ? "Подключить" : "Отключить")
+        VStack(spacing: 24) {
+            PowerButton(light: look.light, waiting: s.phase == "connecting" || s.phase == "reconnecting") { store.toggle() }
+                .disabled(s.servers.isEmpty || store.busy)
+                .accessibilityLabel(s.phase == "off" ? "Подключить" : "Отключить")
+                .help(s.phase == "off" ? "Подключить" : "Отключить")
 
-            Text(look.title).font(.title2.weight(.semibold))
-            if !s.message.isEmpty { Text(s.message).foregroundStyle(.secondary) }
-            if s.phase == "on" {
-                TimelineView(.periodic(from: .now, by: 1)) { t in
-                    let time = Duration.seconds(max(0, Int(t.date.timeIntervalSince1970) - s.since))
-                    Text(time.formatted(.time(pattern: .hourMinuteSecond))).monospacedDigit().foregroundStyle(.secondary)
+            VStack(spacing: 4) {
+                Text(look.title).font(.title2.weight(.semibold))
+                if s.phase == "on" {
+                    TimelineView(.periodic(from: .now, by: 1)) { t in
+                        let time = Duration.seconds(max(0, Int(t.date.timeIntervalSince1970) - s.since))
+                        Text(time.formatted(.time(pattern: .hourMinuteSecond))).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text(s.message.isEmpty ? "Нажмите на знак, чтобы включить" : s.message).foregroundStyle(.secondary)
                 }
             }
-            if let server = store.current {
-                HStack { Text(server.name); DelayView(ms: server.delayMs) }
-            } else {
-                Text("Добавьте сервер на странице «Серверы»").foregroundStyle(.secondary)
-            }
-            Picker("Режим", selection: Binding(get: { s.settings.global }, set: { v in store.change { $0.global = v } })) {
-                Text("По правилам").tag(false)
-                Text("Всё через VPN").tag(true)
-            }
-            .pickerStyle(.segmented).labelsHidden().frame(width: 280)
-            if s.killSwitchOn {
+
+            VStack(spacing: 12) {
+                if let server = store.current {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(server.name).fontWeight(.medium).lineLimit(1)
+                            Text(server.transport).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        DelayView(ms: server.delayMs)
+                    }
+                    .padding(12)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(.quaternary.opacity(0.5)))
+                } else {
+                    Text("Добавьте сервер на странице «Серверы»").foregroundStyle(.secondary)
+                }
+                Picker("Режим", selection: Binding(get: { s.settings.global }, set: { v in store.change { $0.global = v } })) {
+                    Text("По правилам").tag(false)
+                    Text("Всё через VPN").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden()
+                // Место занято всегда, чтобы кнопка не прыгала.
                 Label("Kill switch включён", systemImage: "lock.fill").font(.callout).foregroundStyle(.secondary)
+                    .opacity(s.killSwitchOn ? 1 : 0).accessibilityHidden(!s.killSwitchOn)
             }
+            .frame(width: 300)
         }
         .padding().frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// Знак Laz как выключатель: свет в проходе горит, когда VPN включён, и мерцает при подключении.
+struct PowerButton: View {
+    let light: Color, waiting: Bool
+    let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button(action: action) {
+            TimelineView(.animation(minimumInterval: 1 / 20, paused: !waiting || reduceMotion)) { t in
+                let wave = (sin(t.date.timeIntervalSinceReferenceDate * 4) + 1) / 2
+                ZStack {
+                    Circle().fill(Theme.night)
+                    Circle().strokeBorder(Theme.dusk, lineWidth: 1) // иначе в тёмной теме круг сливается с фоном
+                    Logo(light: light.opacity(!waiting ? 1 : reduceMotion ? 0.5 : 0.2 + 0.8 * wave)).frame(width: 78, height: 78)
+                }
+            }
+            .frame(width: 152, height: 152)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
     }
 }
 

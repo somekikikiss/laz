@@ -11,7 +11,7 @@ struct LazApp: App {
         MenuBarExtra {
             MenuContent().environmentObject(store)
         } label: {
-            Image(systemName: Look(store).menuIcon)
+            Image(nsImage: Look(store).menuIcon).accessibilityLabel("Laz: \(Look(store).title)")
         }
     }
 }
@@ -19,19 +19,42 @@ struct LazApp: App {
 /// Внешний вид состояния: одно место для окна и меню.
 @MainActor
 struct Look {
-    let title: String, color: Color, menuIcon: String
+    let title: String, light: Color, menuIcon: NSImage
 
     init(_ store: Store) {
         guard store.online else {
-            (title, color, menuIcon) = ("Служба не запущена", .secondary, "shield.slash")
+            (title, light, menuIcon) = ("Служба не запущена", Theme.dusk, Self.dark)
             return
         }
         switch store.status.phase {
-        case "on": (title, color, menuIcon) = ("Подключено", .green, "shield.fill")
-        case "connecting": (title, color, menuIcon) = ("Подключаюсь", .orange, "shield.lefthalf.filled")
-        case "reconnecting": (title, color, menuIcon) = ("Восстанавливаю связь", .orange, "shield.lefthalf.filled")
-        default: (title, color, menuIcon) = ("Отключено", .secondary, "shield")
+        case "on": (title, light, menuIcon) = ("Подключено", Theme.lemon, Self.lit)
+        case "connecting": (title, light, menuIcon) = ("Подключаюсь", Theme.lemon, Self.half)
+        case "reconnecting": (title, light, menuIcon) = ("Восстанавливаю связь", Theme.lemon, Self.half)
+        default: (title, light, menuIcon) = ("Отключено", Theme.dusk, Self.dark)
         }
+    }
+
+    // Строка меню одноцветная, поэтому состояние видно по форме: контур, контур со светом, сплошной знак.
+    private static let dark = glyph(solid: false, light: false)
+    private static let half = glyph(solid: false, light: true)
+    private static let lit = glyph(solid: true, light: false)
+
+    private static func glyph(solid: Bool, light: Bool) -> NSImage {
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { rect in
+            guard let c = NSGraphicsContext.current?.cgContext else { return false }
+            let box = rect.insetBy(dx: 1.5, dy: 1.5)
+            c.setLineWidth(1.2)
+            c.setLineJoin(.round)
+            c.addPath(Gate().path(in: box).cgPath)
+            c.drawPath(using: solid ? .fillStroke : .stroke)
+            if light {
+                c.addPath(Light().path(in: box).cgPath)
+                c.fillPath()
+            }
+            return true
+        }
+        image.isTemplate = true
+        return image
     }
 }
 
@@ -114,7 +137,11 @@ struct InstallView: View {
     @EnvironmentObject var store: Store
     var body: some View {
         ContentUnavailableView {
-            Label("Нужна системная служба", systemImage: "lock.shield")
+            Label {
+                Text("Нужна системная служба")
+            } icon: {
+                Logo(light: Theme.dusk).frame(width: 56, height: 56).padding(22).background(Circle().fill(Theme.night))
+            }
         } description: {
             Text("Она создаёт туннель и управляет маршрутами. macOS один раз спросит пароль администратора.")
         } actions: {

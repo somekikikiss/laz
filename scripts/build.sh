@@ -8,6 +8,9 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/bin"
 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$app/Contents/Resources/bin/laz" ./cmd/laz &
 go_pid=$!
 swiftc -parse-as-library -O -target arm64-apple-macos14 app/*.swift -o "$app/Contents/MacOS/Laz"
+swiftc -parse-as-library -target arm64-apple-macos14 app/Theme.swift scripts/icon.swift -o build/icon
+build/icon build/Laz.iconset
+iconutil -c icns build/Laz.iconset -o "$app/Contents/Resources/Laz.icns"
 wait "$go_pid"
 cp build/xray/{xray,geoip.dat,geosite.dat} "$app/Contents/Resources/bin/"
 cp build/xray/LICENSE "$app/Contents/Resources/Xray-LICENSE.txt"
@@ -19,6 +22,7 @@ cat > "$app/Contents/Info.plist" <<'P'
 <key>CFBundleIdentifier</key><string>local.laz.app</string>
 <key>CFBundleName</key><string>Laz</string>
 <key>CFBundleExecutable</key><string>Laz</string>
+<key>CFBundleIconFile</key><string>Laz</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>CFBundleDevelopmentRegion</key><string>ru</string>
