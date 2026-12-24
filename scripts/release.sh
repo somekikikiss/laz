@@ -20,7 +20,11 @@ linux=$(one "Laz-$version-linux-x64.tar.gz") windows=$(one "Laz-$version-windows
 scripts/build.sh
 codesign --verify --strict build/Laz.app
 mkdir -p "$out"
-ditto -c -k --keepParent build/Laz.app "$out/Laz-$version-macos-arm64.zip"
+stage=$(mktemp -d)
+ditto build/Laz.app "$stage/Laz.app"
+ln -s /Applications "$stage/Applications"
+cp packaging/macos/README.txt "$stage/Как установить.txt"
+hdiutil create -quiet -volname Laz -srcfolder "$stage" -format UDZO "$out/Laz-$version-macos-arm64.dmg"
 cp "$linux" "$windows" "$out/"
 build/lazsign apk "$android_key" "$apk" "$out/Laz-$version-android-arm64.apk"
 (cd "$out" && shasum -a 256 Laz-* | tee SHA256SUMS)

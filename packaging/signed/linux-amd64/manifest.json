@@ -1,0 +1,10 @@
+{
+  "version": "0.4.0",
+  "platform": "linux/amd64",
+  "sha256": {
+    "geoip.dat": "0e5380f9386523be10408024796895cf020c723f5983beb16776ea6db697ed6a",
+    "geosite.dat": "4abb2103fb786456108124e82271ea99ca6f9dd109937f33e7181da614f295ba",
+    "laz": "abeae0f7c90f358cad9a3b052d3b860d399243ad22afe7e102b24ec4a5eeacde",
+    "xray": "1c5640ac2686869b34620ced0677c46482279bd371fb290dc4bade4a5fec7fcd"
+  }
+}

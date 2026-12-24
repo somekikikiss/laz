@@ -4,7 +4,7 @@ VPN-клиент для macOS, Windows, Linux и Android на базе [Xray-cor
 
 | Система | Что нужно | Файл выпуска |
 |---|---|---|
-| macOS | Apple Silicon, macOS 14+ | `Laz-…-macos-arm64.zip` |
+| macOS | Apple Silicon, macOS 14+ | `Laz-…-macos-arm64.dmg` |
 | Windows | 10 или 11, x64 | `Laz-…-windows-x64-setup.exe` |
 | Linux | x64, systemd, nftables, GTK 3 | `Laz-…-linux-x64.tar.gz` |
 | Android | 8.0+, arm64 | `Laz-…-android-arm64.apk` |
@@ -50,7 +50,7 @@ scripts/build.sh
 
 ## Версия
 
-Номер лежит в `VERSION`. Приложение сравнивает его с последним выпуском на GitHub. Пока репозиторий закрыт, для этого нужна программа `gh` со входом.
+Номер лежит в `VERSION`. Приложение сравнивает его с последним выпуском на GitHub.
 
 ## Обновление службы
 
