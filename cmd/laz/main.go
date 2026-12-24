@@ -21,11 +21,7 @@ import (
 	"laz/internal/xray"
 )
 
-const (
-	defaultSocket = "/var/run/laz.sock"
-	defaultDir    = "/Library/Application Support/Laz"
-	groupID       = 4499 // группа Xray и демона, по ней их пропускает kill switch
-)
+const groupID = 4499 // группа Xray и демона, по ней их пропускает kill switch
 
 // Подставляет scripts/build.sh.
 var (
@@ -194,19 +190,19 @@ func printStatus(s *engine.Snapshot) {
 }
 
 // devSystem — режим разработки: настоящая сеть, но без изменений в системе.
-type devSystem struct{ system.MacOS }
+type devSystem struct{ engine.System }
 
 func (devSystem) OtherVPN(string) string                        { return "" }
-func (devSystem) AddBypass(string, string) error                { return nil }
-func (devSystem) DeleteBypass(string, string)                   {}
+func (devSystem) AddBypass(string, system.Network) error        { return nil }
+func (devSystem) DeleteBypass(string, system.Network)           {}
 func (devSystem) KillSwitchOn(string, []string) (string, error) { return "", nil }
 func (devSystem) KillSwitchOff(string) error                    { return nil }
-func (devSystem) SetDNS(string) (func(), error)                 { return func() {}, nil }
+func (devSystem) SetDNS(string, string) (func(), error)         { return func() {}, nil }
 
 func daemon(args []string) error {
 	fs := flag.NewFlagSet("daemon", flag.ContinueOnError)
 	dir := fs.String("dir", defaultDir, "папка состояния")
-	bin := fs.String("bin", filepath.Join(defaultDir, "bin"), "папка с xray, geoip.dat и geosite.dat")
+	bin := fs.String("bin", defaultBin, "папка с xray, geoip.dat и geosite.dat")
 	socket := fs.String("socket", defaultSocket, "сокет управления")
 	uid := fs.Int("uid", os.Getuid(), "пользователь, которому доступно управление")
 	dev := fs.Bool("dev", false, "без TUN, маршрутов и kill switch, root не нужен")
@@ -224,18 +220,16 @@ func daemon(args []string) error {
 		Version:   version,
 	}
 	if *dev {
-		cfg.System = devSystem{}
+		cfg.System = devSystem{system.New(0, *bin)}
 	} else {
-		if os.Geteuid() != 0 {
-			return errors.New("демону нужны права root (или флаг --dev)")
-		}
-		if err := syscall.Setegid(groupID); err != nil {
+		sys, err := privileged(*bin)
+		if err != nil {
 			return err
 		}
-		cfg.System, cfg.Tun, cfg.Runner.GID = system.MacOS{GID: groupID}, true, groupID
-		cfg.DNSAddr = "127.0.0.1:53"
+		cfg.System, cfg.Tun, cfg.TunRoutes, cfg.DNSAddr = sys, true, system.TunRoutes, system.DNSListen
+		cfg.Runner.GID = runnerGID
 	}
-	syscall.Umask(0o077)
+	umask()
 	if err := os.MkdirAll(*dir, 0o755); err != nil {
 		return err
 	}

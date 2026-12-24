@@ -47,12 +47,12 @@ func (f *fakeSystem) Network() (system.Network, error) {
 	defer f.mu.Unlock()
 	return f.net, f.err
 }
-func (f *fakeSystem) OtherVPN(string) string           { return f.other }
-func (f *fakeSystem) FreeTun() string                  { return "" } // TUN требует root
-func (f *fakeSystem) AddBypass(h, g string) error      { f.add("bypass+" + h); return nil }
-func (f *fakeSystem) DeleteBypass(h, g string)         { f.add("bypass-" + h) }
-func (f *fakeSystem) KillSwitchOff(token string) error { f.add("ks-off"); return nil }
-func (f *fakeSystem) SetDNS(ip string) (func(), error) {
+func (f *fakeSystem) OtherVPN(string) string                     { return f.other }
+func (f *fakeSystem) FreeTun() string                            { return "" } // TUN требует root
+func (f *fakeSystem) AddBypass(h string, _ system.Network) error { f.add("bypass+" + h); return nil }
+func (f *fakeSystem) DeleteBypass(h string, _ system.Network)    { f.add("bypass-" + h) }
+func (f *fakeSystem) KillSwitchOff(token string) error           { f.add("ks-off"); return nil }
+func (f *fakeSystem) SetDNS(_, ip string) (func(), error) {
 	f.add("dns+" + ip)
 	return func() { f.add("dns-") }, nil
 }
@@ -61,8 +61,9 @@ func (f *fakeSystem) Lookup(_ context.Context, name string) {
 		f.lookup(name)
 	}
 }
-func (f *fakeSystem) DNS() ([]string, []string) { return nil, []string{"corp"} }
-func (f *fakeSystem) RouteIface(string) string  { f.mu.Lock(); defer f.mu.Unlock(); return f.route }
+func (f *fakeSystem) IsTunnel(iface string) bool { return strings.HasPrefix(iface, "utun") }
+func (f *fakeSystem) DNS() ([]string, []string)  { return nil, []string{"corp"} }
+func (f *fakeSystem) RouteIface(string) string   { f.mu.Lock(); defer f.mu.Unlock(); return f.route }
 func (f *fakeSystem) KillSwitchOn(string, []string) (string, error) {
 	f.add("ks-on")
 	return "1", nil
@@ -279,11 +280,11 @@ func TestFullConfigAccepted(t *testing.T) {
 	t.Parallel()
 	dir := xrayDir(t)
 	key := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
-	tg, err := resolve(context.Background(), model.Server{ID: "a", Link: "vless://" + uuid + "@192.0.2.1:443?type=xhttp&security=reality&sni=example.com&pbk=" + key + "&sid=ab"})
+	tg, err := newEngine(t, dir, &fakeSystem{}).resolve(context.Background(), model.Server{ID: "a", Link: "vless://" + uuid + "@192.0.2.1:443?type=xhttp&security=reality&sni=example.com&pbk=" + key + "&sid=ab"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	conf, err := xray.Main(xray.Options{Target: tg, Probe: xray.Probe{Port: 1080, Password: "x"}, Iface: "en0", TunName: "utun77", IPv6: true,
+	conf, err := xray.Main(xray.Options{Target: tg, Probe: xray.Probe{Port: 1080, Password: "x"}, Iface: "en0", TunName: "utun77", Routes: []string{"0.0.0.0/0", "::/0"},
 		Rules: []model.Rule{{Action: model.Direct, Value: "10.0.0.0/8", Enabled: true}}, Settings: model.Default().Settings})
 	if err != nil {
 		t.Fatal(err)

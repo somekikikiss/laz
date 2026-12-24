@@ -29,9 +29,9 @@ type Probe struct {
 type Options struct {
 	Target   Target
 	Probe    Probe
-	Iface    string // физический интерфейс; пусто в режиме разработки
-	TunName  string // пусто — без TUN
-	IPv6     bool
+	Iface    string   // физический интерфейс; пусто в режиме разработки
+	TunName  string   // пусто — без TUN
+	Routes   []string // что направить в туннель; пусто — маршруты уже настроены системой (Android)
 	Rules    []model.Rule
 	Settings model.Settings
 }
@@ -45,18 +45,14 @@ const (
 func Main(o Options) ([]byte, error) {
 	inbounds := []obj{probeInbound(o.Probe, []string{probeUser})}
 	if o.TunName != "" {
-		routes := []string{"0.0.0.0/0"}
-		if o.IPv6 {
-			routes = append(routes, "::/0") // иначе IPv6 пойдёт мимо туннеля
+		tun := obj{"name": o.TunName, "mtu": 1500}
+		if len(o.Routes) > 0 {
+			tun["gateway"], tun["autoSystemRoutingTable"] = []string{TunGateway}, o.Routes
+			tun["autoOutboundsInterface"] = o.Iface
 		}
 		inbounds = append(inbounds, obj{
 			"tag": "tun", "protocol": "tun", "port": 0,
-			"settings": obj{
-				"name": o.TunName, "mtu": 1500,
-				"gateway":                []string{TunGateway},
-				"autoSystemRoutingTable": routes,
-				"autoOutboundsInterface": o.Iface,
-			},
+			"settings": tun,
 			"sniffing": obj{"enabled": true, "destOverride": []string{"http", "tls", "quic"}},
 		})
 	}

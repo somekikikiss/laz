@@ -96,8 +96,8 @@ type protection struct {
 }
 
 // syncDNS включает или выключает защиту по настройкам. При ошибке остаётся обычный системный DNS.
-func (e *Engine) syncDNS(ctx context.Context, rules []model.Rule, s model.Settings) {
-	key := fmt.Sprint(rules, s.RuDirect, s.Global)
+func (e *Engine) syncDNS(ctx context.Context, tun string, rules []model.Rule, s model.Settings) {
+	key := fmt.Sprint(tun, rules, s.RuDirect, s.Global)
 	if e.protect != nil && s.DNSProtect && e.protect.key == key {
 		return
 	}
@@ -105,7 +105,7 @@ func (e *Engine) syncDNS(ctx context.Context, rules []model.Rule, s model.Settin
 	if !s.DNSProtect {
 		return
 	}
-	p, err := e.startDNS(ctx, rules, s)
+	p, err := e.startDNS(ctx, tun, rules, s)
 	if err != nil {
 		if ctx.Err() == nil {
 			e.logf("защита DNS не включилась: " + err.Error())
@@ -134,7 +134,7 @@ func (e *Engine) setDNS(on bool, msg string) {
 	e.mu.Unlock()
 }
 
-func (e *Engine) startDNS(ctx context.Context, rules []model.Rule, s model.Settings) (*protection, error) {
+func (e *Engine) startDNS(ctx context.Context, tun string, rules []model.Rule, s model.Settings) (*protection, error) {
 	if e.cfg.DNSAddr == "" {
 		return nil, errors.New("работает только с установленной службой")
 	}
@@ -160,7 +160,7 @@ func (e *Engine) startDNS(ctx context.Context, rules []model.Rule, s model.Setti
 		return nil, fmt.Errorf("порт DNS занят другой программой: %w", err)
 	}
 	host, _, _ := net.SplitHostPort(p.Addr())
-	stop, err := e.cfg.System.SetDNS(host)
+	stop, err := e.cfg.System.SetDNS(tun, host)
 	if err != nil {
 		p.Close()
 		return nil, err
@@ -176,7 +176,7 @@ func (e *Engine) startDNS(ctx context.Context, rules []model.Rule, s model.Setti
 	}
 	stop()
 	p.Close()
-	return nil, errors.New("macOS не отправляет запросы в Laz, оставлен обычный DNS")
+	return nil, errors.New("система не отправляет запросы в Laz, оставлен обычный DNS")
 }
 
 // systemDNS возвращает текущие DNS-серверы системы, перечитывая их не чаще раза в 5 секунд:
@@ -323,13 +323,13 @@ func (e *Engine) Check(ctx context.Context, text string) (CheckResult, error) {
 	}
 	if len(ips) > 0 {
 		res.IP = ips[0].Unmap().String()
-		// Маршруты macOS важнее правил: что забрал рабочий VPN, до Laz не доходит.
+		// Маршруты системы важнее правил: что забрал рабочий VPN, до Laz не доходит.
 		iface := e.cfg.System.RouteIface(res.IP)
 		switch {
 		case slices.Contains(s.BypassHosts, res.IP):
 			res.Route, res.Reason = "direct", "адрес в списке «мимо VPN»"
 			return res, nil
-		case strings.HasPrefix(iface, "utun") && (t == nil || t.name != iface):
+		case e.cfg.System.IsTunnel(iface) && (t == nil || t.name != iface):
 			res.Route, res.Reason = "other", "этот адрес забирает другой VPN ("+iface+")"
 			return res, nil
 		case t != nil && t.name != "" && iface != "" && iface != t.name:

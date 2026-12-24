@@ -22,14 +22,15 @@ type System interface {
 	Network() (system.Network, error)
 	OtherVPN(own string) string
 	FreeTun() string
-	AddBypass(host, gateway string) error
-	DeleteBypass(host, gateway string)
+	AddBypass(host string, n system.Network) error
+	DeleteBypass(host string, n system.Network)
 	KillSwitchOn(token string, bypass []string) (string, error)
 	KillSwitchOff(token string) error
-	SetDNS(ip string) (stop func(), err error)
+	SetDNS(tun, ip string) (stop func(), err error)
 	Lookup(ctx context.Context, name string)
 	DNS() (servers, search []string)
 	RouteIface(ip string) string
+	IsTunnel(iface string) bool
 }
 
 type Phase string
@@ -47,6 +48,7 @@ type Config struct {
 	System    System
 	Runner    xray.Runner
 	Tun       bool // false — режим разработки: без TUN и root
+	TunRoutes func(ipv6 bool) []string
 	ProbeURLs []string
 	Tick      time.Duration
 	Health    time.Duration
@@ -350,7 +352,7 @@ func (e *Engine) session(ctx context.Context, n system.Network) error {
 	default:
 	}
 
-	target, err := resolve(ctx, server)
+	target, err := e.resolve(ctx, server)
 	if err != nil {
 		return err
 	}
@@ -358,14 +360,17 @@ func (e *Engine) session(ctx context.Context, n system.Network) error {
 	if err != nil {
 		return err
 	}
-	opts := xray.Options{Target: target, Probe: probe, Iface: n.Iface, IPv6: n.IPv6, Rules: rules, Settings: settings}
+	opts := xray.Options{Target: target, Probe: probe, Iface: n.Iface, Rules: rules, Settings: settings}
 	if e.cfg.Tun {
 		opts.TunName = e.cfg.System.FreeTun()
+		if e.cfg.TunRoutes != nil {
+			opts.Routes = e.cfg.TunRoutes(n.IPv6)
+		}
 		for _, h := range settings.BypassHosts {
-			if err := e.cfg.System.AddBypass(h, n.Gateway); err != nil {
+			if err := e.cfg.System.AddBypass(h, n); err != nil {
 				e.logf("маршрут в обход VPN для " + h + ": " + err.Error())
 			}
-			defer e.cfg.System.DeleteBypass(h, n.Gateway)
+			defer e.cfg.System.DeleteBypass(h, n)
 		}
 	}
 	conf, err := xray.Main(opts)
@@ -386,7 +391,7 @@ func (e *Engine) session(ctx context.Context, n system.Network) error {
 	defer e.setTunnel(nil)
 	e.setPhase(On, "")
 	e.logf("VPN подключён")
-	e.syncDNS(ctx, rules, settings)
+	e.syncDNS(ctx, opts.TunName, rules, settings)
 
 	tick := time.NewTicker(e.cfg.Tick)
 	defer tick.Stop()
@@ -451,7 +456,7 @@ func (e *Engine) measure(ctx context.Context, p xray.Probe, user string) (d time
 	return 0, err
 }
 
-func resolve(ctx context.Context, s model.Server) (xray.Target, error) {
+func (e *Engine) resolve(ctx context.Context, s model.Server) (xray.Target, error) {
 	l, err := link.Parse(s.Link)
 	if err != nil {
 		return xray.Target{}, err
@@ -466,10 +471,15 @@ func resolve(ctx context.Context, s model.Server) (xray.Target, error) {
 	if err != nil || len(ips) == 0 {
 		// Системный DNS может быть недоступен из-за kill switch: спрашиваем сами,
 		// трафик демона в нём разрешён.
-		r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, network, "77.88.8.8:53")
-		}}
-		ips, err = r.LookupNetIP(c, "ip4", l.Host)
+		servers, _ := e.cfg.System.DNS()
+		for _, server := range append(servers, "77.88.8.8") {
+			r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort(server, "53"))
+			}}
+			if ips, err = r.LookupNetIP(c, "ip4", l.Host); err == nil && len(ips) > 0 {
+				break
+			}
+		}
 	}
 	if err != nil || len(ips) == 0 {
 		return t, errors.New("Не удалось узнать IP сервера")
@@ -500,7 +510,7 @@ func (e *Engine) ping(ctx context.Context, n system.Network) error {
 	for i, s := range servers {
 		results[i] = -1
 		wg.Go(func() {
-			if t, err := resolve(ctx, s); err == nil {
+			if t, err := e.resolve(ctx, s); err == nil {
 				targets[i] = t
 			}
 		})

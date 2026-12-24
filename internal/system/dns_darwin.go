@@ -11,11 +11,14 @@ import (
 	"time"
 )
 
+// DNSListen — адрес, на котором работает защита DNS.
+const DNSListen = "127.0.0.1:53"
+
 const dnsKey = "State:/Network/Service/local.laz.dns/DNS"
 
 // SetDNS просит macOS отправлять запросы DNS на ip. Настройки Wi-Fi и рабочего VPN не меняются:
 // запись отдельная и временная, macOS сама уберёт её, если демон упадёт.
-func (MacOS) SetDNS(ip string) (stop func(), err error) {
+func (MacOS) SetDNS(_, ip string) (stop func(), err error) {
 	cmd := exec.Command("/usr/sbin/scutil")
 	in, err := cmd.StdinPipe()
 	if err != nil {

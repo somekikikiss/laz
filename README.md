@@ -47,7 +47,7 @@ scripts/build.sh
 
 ```bash
 scripts/fetch-xray.sh
-LAZ_XRAY_DIR="$PWD/build/xray" go test -race ./...
+LAZ_XRAY_DIR="$PWD/build/xray-macos-arm64" go test -race ./...
 ```
 
 Без `LAZ_XRAY_DIR` сквозные тесты с настоящим Xray пропускаются. Запуск без root и без изменений в системе: `laz daemon --dev --dir … --bin … --socket …`.
