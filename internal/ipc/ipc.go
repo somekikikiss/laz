@@ -57,14 +57,15 @@ func Serve(ctx context.Context, l net.Listener, e *engine.Engine, update func(di
 					resp.Error = err.Error()
 				}
 			} else {
-				resp = handle(ctx, e, req)
+				resp = Handle(ctx, e, req)
 			}
 			_ = json.NewEncoder(c).Encode(resp)
 		}()
 	}
 }
 
-func handle(ctx context.Context, e *engine.Engine, r Request) (resp Response) {
+// Handle выполняет один запрос. Android вызывает его напрямую, без сокета.
+func Handle(ctx context.Context, e *engine.Engine, r Request) (resp Response) {
 	life := ctx // обновление списков переживает сам запрос
 	ctx, cancel := context.WithTimeout(ctx, 110*time.Second)
 	defer cancel()

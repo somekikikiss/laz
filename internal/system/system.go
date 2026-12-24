@@ -20,6 +20,7 @@ type Network struct {
 	Gateway string
 	Addr    string
 	IPv6    bool
+	ID      string // Android: сеть, по смене которой нужно переподключиться
 }
 
 var ErrNoNetwork = errors.New("нет подключения к сети")

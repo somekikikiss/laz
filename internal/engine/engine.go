@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -57,6 +58,7 @@ type Config struct {
 	GeoDir    string   // папка для скачанных списков
 	GeoURL    string
 	Version   string
+	TunFile   func() *os.File // готовый туннель от системы (Android); nil — Xray создаёт сам
 }
 
 type Engine struct {
@@ -103,7 +105,7 @@ func New(cfg Config) (*Engine, error) {
 	return e, nil
 }
 
-// Resume возвращает VPN после падения демона. После перезагрузки Мака только убирает следы.
+// Resume возвращает VPN после падения демона. После перезагрузки компьютера только убирает следы.
 func (e *Engine) Resume() {
 	e.mu.Lock()
 	active := e.state.Active && e.state.BootID == e.cfg.BootID && e.cfg.BootID != ""
@@ -377,7 +379,13 @@ func (e *Engine) session(ctx context.Context, n system.Network) error {
 	if err != nil {
 		return err
 	}
-	proc, err := e.runner().Start(conf, probe)
+	runner := e.runner()
+	if e.cfg.TunFile != nil {
+		if runner.TunFD = e.cfg.TunFile(); runner.TunFD == nil {
+			return errors.New("Туннель закрыт системой")
+		}
+	}
+	proc, err := runner.Start(conf, probe)
 	if err != nil {
 		return err
 	}

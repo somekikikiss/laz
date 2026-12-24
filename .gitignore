@@ -2,3 +2,16 @@
 .DS_Store
 *.local.json
 state.json
+gui/test/shots/
+gui/.dart_tool/
+gui/build/
+gui/linux/
+gui/windows/
+gui/pubspec.lock
+gui/.metadata
+gui/android/
+gui/test/widget_test.dart
+gui/README.md
+gui/analysis_options.yaml
+gui/*.iml
+gui/.idea/

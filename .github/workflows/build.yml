@@ -1,0 +1,53 @@
+name: Сборка
+on:
+  push:
+    branches: [main, "feature/**"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  gui:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {kind: linux, os: ubuntu-22.04}
+          - {kind: windows, os: windows-latest}
+          - {kind: android, os: ubuntu-latest}
+          - {kind: android-test, os: ubuntu-latest}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version: stable}
+      - run: |
+          scripts/fetch-flutter.sh "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          [ "$RUNNER_OS" = Windows ] || echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+      - if: matrix.kind == 'linux'
+        name: Проверка окна и снимки экранов
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -yqq ninja-build libgtk-3-dev >/dev/null
+          cd gui && flutter pub get >/dev/null && flutter analyze --no-fatal-infos
+          FLUTTER_FONTS=$RUNNER_TEMP/flutter/bin/cache/artifacts/material_fonts flutter test --update-goldens
+      - run: scripts/build-gui.sh ${{ matrix.kind }}
+      - if: matrix.kind == 'android-test'
+        run: |
+          sudo chmod 666 /dev/kvm
+          scripts/test-android.sh
+      - if: matrix.kind == 'windows'
+        run: iscc //Qp "//DVersion=$(cat VERSION)" packaging/windows/laz.iss || "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" //Qp "//DVersion=$(cat VERSION)" packaging/windows/laz.iss
+      - if: always() && matrix.kind != 'android-test'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.kind }}
+          path: |
+            build/dist/
+            gui/test/shots/
+          retention-days: 7
