@@ -34,7 +34,9 @@ jobs:
       - if: matrix.part == 'test'
         run: LAZ_XRAY_DIR="$PWD/build/xray-${{ matrix.target }}" go test -timeout 4m ./...
       - if: matrix.part == 'live' && runner.os == 'Linux'
-        run: scripts/test-linux.sh
+        run: |
+          scripts/test-linux.sh
+          scripts/test-systemd.sh
       - if: matrix.part == 'live' && runner.os == 'Windows'
         shell: pwsh
         timeout-minutes: 6
