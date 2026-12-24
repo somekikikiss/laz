@@ -10,15 +10,17 @@ sdkmanager --install emulator "$image" >/dev/null
 scripts/fetch-xray.sh linux-amd64
 x=build/xray-linux-amd64/xray keys=$($x x25519)
 priv=$(sed -n '1s/.*: *//p' <<<"$keys") pub=$(sed -n '2s/.*: *//p' <<<"$keys") id=11111111-2222-3333-4444-555555555555
-# Время по шагам: поиск имени, соединение по IPv4 и по IPv6. По нему видно, что тормозит.
+# Время по шагам: поиск имени, соединение по IPv4 и по IPv6. По нему видно, что тормозит и не уходит ли что мимо.
 measure(){ echo "--- $1"; adb shell su 0 sh -s <<'S' 2>&1 | tr -d '\r' | cut -c1-200
-timeout 60 tcpdump -lni any 'port 53 or port 853 or (tcp[tcpflags] & (tcp-syn|tcp-rst) != 0) or ip6' >/data/local/tmp/dump 2>&1 &
+until dumpsys connectivity | grep -q 'Active default network: [0-9]'; do sleep 1; done
+timeout 100 tcpdump -lni any 'port 53 or (tcp[tcpflags] & (tcp-syn|tcp-rst) != 0) or (ip6 and tcp)' >/data/local/tmp/dump 2>/dev/null &
 sleep 1
 t(){ a=$(date +%s%N); r=$("$@" 2>&1 </dev/null | head -n 1); echo "$(( ($(date +%s%N)-a)/1000000 )) мс: $* -> $r"; }
-for h in www.wikipedia.org ya.ru www.debian.org; do t su 2000 ping -c 1 -W 1 $h; t su 2000 nc -4 -w 8 -z $h 80; t su 2000 nc -w 8 -z $h 80; done
-t su 2000 nc -6 -w 8 -z 2606:4700:4700::1111 80
-ip rule | head -40; ip -6 rule | grep -i 'tun\|unreach\|prohibit'; ip -6 route show table all | grep -i 'default\|unreach' | head
-kill %1; sleep 1; grep -v 'ICMP6' /data/local/tmp/dump | head -70
+for h in www.wikipedia.org www.debian.org; do t su 2000 ping -4 -c 1 -W 1 $h; t su 2000 ping6 -c 1 -W 1 $h; t su 2000 nc -4 -w 8 $h 80; t su 2000 nc -6 -w 8 $h 80; t su 2000 nc -w 8 $h 80; done
+t su 2000 nc -w 8 1.0.0.1 80; t su 2000 nc -6 -w 8 2606:4700:4700::1111 80
+echo "маршруты IPv6:"; for i in $(ls /sys/class/net); do echo "$i: $(ip -6 route show table $i 2>&1 | tr '\n' ';')"; done
+ip -6 route get 2606:4700:4700::1111 uid 2000; ip -6 rule show | head -30
+echo "пакеты:"; grep -E '2606:4700|2620:|2001:|2603:|\.80: |\.80 >|(wikipedia|wikimedia|debian)' /data/local/tmp/dump | head -60
 S
 }
 cat > build/srv.json <<J
